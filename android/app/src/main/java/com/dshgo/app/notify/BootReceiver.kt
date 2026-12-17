@@ -22,7 +22,8 @@ class BootReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED && action != "android.intent.action.QUICKBOOT_POWERON") return
         val app = context.applicationContext
-        if (Prefs(app).entryUrl().isBlank()) return
+        val p = Prefs(app)
+        if (p.entryUrl().isBlank() || !p.notifyEnabled()) return
         WatchService.start(app)
     }
 }

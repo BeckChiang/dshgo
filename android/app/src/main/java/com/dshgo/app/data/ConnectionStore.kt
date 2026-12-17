@@ -329,10 +329,20 @@ object ConnectionStore {
 
     fun remove(ctx: Context, id: String) {
         val list = all(ctx).toMutableList()
+        val removed = list.firstOrNull { it.id == id } ?: return
         list.removeAll { it.id == id }
         persist(ctx, list)
-        if (sp(ctx).getString(KEY_ACTIVE, null) == id) {
-            sp(ctx).edit().putString(KEY_ACTIVE, list.firstOrNull()?.id ?: "").commit()
+        val prefs = Prefs(ctx)
+        val wasActive = sp(ctx).getString(KEY_ACTIVE, null) == id
+        val next = list.firstOrNull()
+        if (wasActive) {
+            sp(ctx).edit().putString(KEY_ACTIVE, next?.id ?: "").commit()
+        }
+        // ★ 必须同时从 known_urls / entry_url 里摘掉，否则下次 all() 对账时
+        //   reconcileEntryUrl() 会把刚删掉的地址当成「历史地址」重新种回列表。
+        prefs.forgetUrl(removed.url)
+        if (prefs.entryUrl() == removed.url) {
+            prefs.setEntryUrl(next?.url ?: "")
         }
     }
 

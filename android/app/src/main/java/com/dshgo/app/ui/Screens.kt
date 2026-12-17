@@ -8,6 +8,9 @@ import androidx.compose.ui.platform.LocalContext
 import com.dshgo.app.tunnel.TsTunnel
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.ui.graphics.Color
 import com.dshgo.app.ui.theme.softAccent
 import com.dshgo.app.data.displayName
@@ -168,6 +171,7 @@ fun SetupScreen(
     var tailMsg by remember { mutableStateOf("") }
 
     fun verifyTail(then: (Boolean) -> Unit) {
+        if (tailChecking) return
         val raw = tailText.trim()
         if (raw.isEmpty()) {
             tailOk = false
@@ -284,7 +288,9 @@ fun SetupScreen(
                             TextButton(onClick = {
                                 val clip = clipboard.getText()?.text
                                 if (!clip.isNullOrBlank()) {
-                                    text = Prefs.normalize(clip)
+                                    val normalized = Prefs.normalize(clip)
+                                    text = normalized
+                                    prefs.edit().putString(PREF_LAN, normalized).apply()
                                 }
                             }) {
                                 Text(
@@ -304,6 +310,8 @@ fun SetupScreen(
                         value = tailText,
                         onValueChange = {
                             tailText = it
+                            tailOk = false
+                            tailMsg = ""
                             prefs.edit().putString(PREF_TAIL, it.trim()).apply()
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -316,8 +324,16 @@ fun SetupScreen(
                             imeAction = ImeAction.Go,
                         ),
                         keyboardActions = KeyboardActions(onGo = {
+                            if (connecting || tailChecking) return@KeyboardActions
                             val pick = if (autoRoute) autoPickUrl(context, text, tailText) else text
-                            if (pick.isNotBlank()) onConnect(pick)
+                            if (pick.isNotBlank()) {
+                                if (autoRoute) {
+                                    verifyTail { ok ->
+                                        val chosen = if (ok) autoPickUrl(context, text, tailText) else text.trim()
+                                        if (chosen.isNotBlank()) onConnect(chosen) else tailMsg = "至少填一条地址"
+                                    }
+                                } else onConnect(pick)
+                            }
                         }),
                     )
 
@@ -368,7 +384,16 @@ fun SetupScreen(
 
                     // Tailscale 这里**只显示状态**，登录/开关隧道都去同一个管理页 ——
                     // 以前连接页给「登录」、设置里又给四个按钮，等于两套入口。
-                    val tsState = remember { TsTunnel.state(context) }
+                    var tsRefresh by remember { mutableStateOf(0) }
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    DisposableEffect(lifecycleOwner) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) tsRefresh++
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                    }
+                    val tsState = remember(tsRefresh) { TsTunnel.state(context) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -436,6 +461,7 @@ fun SetupScreen(
 
                     Button(
                         onClick = {
+                            if (tailChecking) return@Button
                             verifyTail { ok ->
                                 val lan = text.trim()
                                 // 外网验过且允许自动选路才可能选到外网；否则老老实实用局域网那条
@@ -454,7 +480,7 @@ fun SetupScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(50.dp),
-                        enabled = !connecting,
+                        enabled = !connecting && !tailChecking,
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -695,6 +721,8 @@ fun SettingsSheet(
     updateNewer: Boolean,
     /** 正在手动检查。 */
     updateChecking: Boolean,
+    /** 最近一次检查更新失败（网络/解析错误）。 */
+    updateCheckFailed: Boolean,
     /** 本次结果建议的下载地址（镜像优先）。 */
     updateApkUrl: String,
     onCheckUpdate: () -> Unit,
@@ -1164,9 +1192,14 @@ fun SettingsSheet(
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
-                                if (updateChecking) "正在检查…" else "当前 $currentVersion",
+                                when {
+                                    updateChecking -> "正在检查…"
+                                    updateCheckFailed -> "检查失败，请检查网络 · 当前 $currentVersion"
+                                    else -> "当前 $currentVersion"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (updateCheckFailed && !updateChecking) DshColor.Danger
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                             Spacer(Modifier.height(2.dp))
                             // 插件与 App 各自编号，这里直接把插件读到的那份写出来，
@@ -1270,7 +1303,7 @@ fun SettingsSheet(
 
                         // 应用内下载只是方便，不是唯一的路 —— 装不上时还得能手工兜底
                         TextButton(
-                            onClick = { onDownload(UpdateCheck.APK_URL) },
+                            onClick = { onDownload(updateApkUrl) },
                             contentPadding = PaddingValues(horizontal = 6.dp),
                         ) {
                             Text("改用浏览器下载", style = MaterialTheme.typography.labelSmall)
@@ -1311,7 +1344,7 @@ fun SettingsSheet(
                         // GitHub 国内又可能不通。所以给一条永远可用的手工路，
                         // 而不是让用户对着"已是最新"干瞪眼。
                         TextButton(
-                            onClick = { onDownload("") },
+                            onClick = { onDownload(updateApkUrl) },
                             contentPadding = PaddingValues(horizontal = 6.dp),
                         ) {
                             Text("手动下载最新版", style = MaterialTheme.typography.labelSmall)
@@ -1321,7 +1354,7 @@ fun SettingsSheet(
                     if (updateChecking || updateLatest == null) {
                         // 一路都没查到 —— 那就别装"已是最新"，直接给手工入口
                         TextButton(
-                            onClick = { onDownload("") },
+                            onClick = { onDownload(updateApkUrl) },
                             contentPadding = PaddingValues(horizontal = 6.dp),
                         ) {
                             Text("直接打开下载页", style = MaterialTheme.typography.labelSmall)
@@ -1381,39 +1414,52 @@ private fun SegmentedControl(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
-        Row(Modifier.padding(4.dp)) {
-            options.forEach { (value, label) ->
-                val active = value == selected
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(
-                            if (active) MaterialTheme.colorScheme.primary
-                            else androidx.compose.ui.graphics.Color.Transparent,
-                        )
-                        .clickable { onSelect(value) }
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
+        Column(
+            modifier = Modifier.padding(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            options.chunked(2).forEach { row ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (active) {
-                            Icon(
-                                painterResource(FnhIcons.Check),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Spacer(Modifier.size(4.dp))
+                    row.forEach { (value, label) ->
+                        val active = value == selected
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primary
+                                    else androidx.compose.ui.graphics.Color.Transparent,
+                                )
+                                .clickable { onSelect(value) }
+                                .padding(vertical = 10.dp, horizontal = 6.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (active) {
+                                    Icon(
+                                        painterResource(FnhIcons.Check),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Spacer(Modifier.size(4.dp))
+                                }
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
                     }
+                    if (row.size < 2) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -1967,6 +2013,7 @@ fun LockScreen(
     hasStoredPassword: Boolean,
     onUnlock: (String) -> Unit,
     onRetryBiometric: () -> Unit,
+    onUsePassword: () -> Unit,
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2021,7 +2068,7 @@ fun LockScreen(
                     Text("用指纹或面部解锁", style = MaterialTheme.typography.labelLarge)
                 }
                 Spacer(Modifier.height(8.dp))
-                TextButton(onClick = { input = "" }) {
+                TextButton(onClick = onUsePassword) {
                     Text("改用访问密码", style = MaterialTheme.typography.labelMedium)
                 }
             } else {
@@ -2433,7 +2480,8 @@ private fun visibleRow(
     // 一条可用 → 只显示它；两条都可用 → 优先局域网（同一个 Wi-Fi 下最快）。
     val pick = when {
         usableRows.size == 1 -> usableRows.first()
-        usableRows.size > 1 -> lan ?: usableRows.first()
+        usableRows.size > 1 -> if (onWifi) (lan ?: tail ?: usableRows.first())
+        else (tail ?: lan ?: usableRows.first())
         else -> rows.firstOrNull { it.id == activeId } ?: lan ?: tail ?: rows.first()
     }
     return RowPick(pick, dead = !usable(pick))
@@ -2639,6 +2687,7 @@ private fun DeviceDialog(
     val scope = rememberCoroutineScope()
     var lanBusy by remember { mutableStateOf(false) }
     var lanFetched by remember { mutableStateOf<String?>(null) }
+    var lanOk by remember { mutableStateOf(false) }
     var lanNote by remember { mutableStateOf("") }
     // 每条通道的地址都可改：换路由器、换端口不用删了重加。
     val urls = remember(rows) {
@@ -2763,6 +2812,7 @@ private fun DeviceDialog(
                             statuses[it.url]?.level != ConnectionProbe.Level.Offline
                         }?.url ?: rows.first().url
                         lanBusy = true
+                        lanOk = false
                         lanNote = "正在问 ${probeUrl.substringAfter("//").substringBefore("/")} …"
                         scope.launch {
                             val cookie = runCatching {
@@ -2777,13 +2827,9 @@ private fun DeviceDialog(
                                 val probe = runCatching { ConnectionProbe.probe(lan, cookie) }.getOrNull()
                                 val ok = probe != null && probe.level == ConnectionProbe.Level.Online
                                 lanBusy = false
-                                lanNote = if (ok) "电脑当前局域网地址：$lan（可连接，正在切换）"
+                                lanOk = ok
+                                lanNote = if (ok) "电脑当前局域网地址：$lan（可连接，点下方按钮填入）"
                                 else "电脑当前局域网地址：$lan（暂时连不上，可稍后重试）"
-                                if (ok) {
-                                    val target = rows.firstOrNull { channelLabel(it.url) == "局域网" }
-                                    if (target != null) onUseLan(target.copy(url = lan))
-                                    else onUseLan(first.copy(url = lan, id = ""))
-                                }
                             } else {
                                 lanBusy = false
                                 lanNote = when {
@@ -2806,7 +2852,7 @@ private fun DeviceDialog(
                     Text(
                         lanNote,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (lanFetched != null) DshColor.Running
+                        color = if (lanOk) DshColor.Running
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -2817,6 +2863,22 @@ private fun DeviceDialog(
                         onClick = { urls[lanRow.id] = lanFetched!! },
                         modifier = Modifier.fillMaxWidth(),
                     ) { Text("用这个地址替换列表里的局域网地址") }
+                }
+                if (lanFetched != null && lanRow == null) {
+                    Spacer(Modifier.height(6.dp))
+                    TextButton(
+                        onClick = {
+                            val fresh = Connection(
+                                id = "new-" + System.nanoTime(),
+                                name = "",
+                                url = lanFetched!!,
+                                deviceId = first.deviceId,
+                            )
+                            extras = extras + fresh
+                            urls[fresh.id] = lanFetched!!
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) { Text("用这个地址添加一条局域网入口") }
                 }
 
                 OutlinedTextField(

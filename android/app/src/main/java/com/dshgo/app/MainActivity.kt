@@ -398,7 +398,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         )
                     },
                     onCancelSetup = { ui = ui.copy(screen = Screen.Dsh) },
-                    onSetupBack = { ui = ui.copy(screen = Screen.Connections) },
+                    onSetupBack = {
+                        ui = ui.copy(screen = if (loaded) Screen.Dsh else Screen.Connections)
+                    },
                     onLayout = ::setLayout,
                     onScale = ::applyScale,
                     onToggleAwake = ::toggleAwake,
@@ -410,6 +412,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     onVoice = ::onVoice,
                     onUnlock = ::submitPassword,
                     onRetryUnlock = ::tryUnlock,
+                    onUsePassword = { ui = ui.copy(lockStage = "password", lockError = null) },
                     onLockMode = ::setLockMode,
                     // ★ 必须同时关掉设置面板 —— 它是 ModalBottomSheet，
                     //   只改 screen 的话连接页会开在它**后面**，用户看到的还是设置。
@@ -430,6 +433,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     updateLatest = ui.updateLatest,
                     updateNewer = ui.updateNewer,
                     updateChecking = ui.updateChecking,
+                    updateCheckFailed = ui.updateCheckFailed,
                     updateApkUrl = ui.updateApkUrl,
                     onCheckUpdate = { checkUpdate(force = true) },
                     onPinWidget = ::pinWidget,
@@ -619,6 +623,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         maybeHandleShortcut(intent)
         maybeHandleShare(intent)
         consumeOpenSession(intent)
+        ui = ui.copy(notifyProblem = notifyProblem())
     }
 
     /**
@@ -632,7 +637,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         when (intent?.action) {
             ACTION_NEW_SESSION -> handler.postDelayed({ clickNewSession() }, 600)
             ACTION_RECENT_SESSION -> openMostRecentSession()
-            ACTION_OPEN_SETTINGS -> ui = ui.copy(settingsOpen = true)
+            ACTION_OPEN_SETTINGS -> ui = ui.copy(
+                settingsOpen = true,
+                notifyProblem = notifyProblem(),
+            )
         }
     }
 
@@ -645,6 +653,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     }
 
     override fun onDestroy() {
+        runCatching {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback)
+        }
         runCatching { recognizer?.destroy() }
         recognizer = null
         clearLoadTimeout()
@@ -935,6 +946,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     true
                 } catch (e: ActivityNotFoundException) {
                     // 没有文件管理器 / 相机：回 null 让页面知道没选到，别把 input 卡死
+                    runCatching { callback.onReceiveValue(null) }
                     filePathCallback = null
                     false
                 }
@@ -1469,7 +1481,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private fun autoPickAddress() {
         // 手动选过就不插手：见 manualRoute() 的说明。
         if (manualRoute()) return
-        val known = prefs.knownUrls()
+        val all = runCatching { ConnectionStore.all(this) }.getOrDefault(emptyList())
+        val active = ConnectionStore.active(this)
+        val deviceId = active?.deviceId.orEmpty()
+        val known = all
+            .filter { deviceId.isNotBlank() && it.deviceId == deviceId }
+            .map { it.url }
+            .distinct()
         if (known.size < 2) return
         lifecycleScope.launch {
             val reachable = AddressPicker.probeAll(known)
@@ -1478,7 +1496,17 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             if (reachable.any { it.url == current }) return@launch   // 现在这个能用，不动
             val best = reachable.first()
             Log.i(TAG, "自动切换地址：$current → ${best.url}（${best.ms}ms，共 ${known.size} 个候选）")
+            all.firstOrNull { it.url == best.url }?.let { ConnectionStore.setActive(this@MainActivity, it.id) }
             connect(best.url)
+        }
+    }
+
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            // 系统刚切换网络，底层的地址很可能已经变了。
+            // 这也是唯一让「手动选择」失效的时机：换网络了，原来的选择不再有意义。
+            setManualRoute(false)
+            handler.postDelayed({ autoPickAddress() }, 1500)
         }
     }
 
@@ -1486,14 +1514,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private fun watchNetwork() {
         runCatching {
             val cm = getSystemService(ConnectivityManager::class.java) ?: return
-            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: android.net.Network) {
-                    // 系统刚切换网络，底层的地址很可能已经变了。
-                    // 这也是唯一让「手动选择」失效的时机：换网络了，原来的选择不再有意义。
-                    setManualRoute(false)
-                    handler.postDelayed({ autoPickAddress() }, 1500)
-                }
-            })
+            cm.registerDefaultNetworkCallback(networkCallback)
         }
     }
 
@@ -1505,14 +1526,15 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
      */
     private fun checkUpdate(force: Boolean = false) {
         if (updateCheckJob?.isActive == true) return
-        if (force) ui = ui.copy(updateChecking = true)
+        if (force) ui = ui.copy(updateChecking = true, updateCheckFailed = false)
         updateCheckJob = lifecycleScope.launch {
             val r = withContext(Dispatchers.IO) {
                 runCatching { UpdateCheck.check(this@MainActivity, BuildConfig.VERSION_NAME, force) }
                     .getOrNull()
             }
             if (r == null) {
-                if (force) ui = ui.copy(updateChecking = false)
+                // 手动检查要给出失败反馈；后台检查保持静默，不打扰用户。
+                if (force) ui = ui.copy(updateChecking = false, updateCheckFailed = true)
                 return@launch
             }
             ui = ui.copy(
@@ -1520,6 +1542,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 updateNewer = r.newer,
                 updateApkUrl = r.apkUrl,
                 updateChecking = false,
+                updateCheckFailed = false,
             )
         }
     }
@@ -1663,35 +1686,26 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
      * 默认用镜像 —— GitHub 国内经常打不开。用户真要官方包时，设置里另有入口。
      */
     private fun openDownload(url: String) {
-        // 空串 = 走官方地址（镜像可能因为索引延迟还没有新版本）
-        val target = url.ifEmpty { UpdateCheck.APK_URL }
+        // 空串 = 优先走本次更新接口给的镜像地址，没有才走官方兜底。
+        val target = url.ifBlank { ui.updateApkUrl.ifBlank { UpdateCheck.APK_URL } }
         runCatching {
             startActivity(
                 Intent(Intent.ACTION_VIEW, android.net.Uri.parse(target))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-        }
+        }.onFailure { toast("没有可用的浏览器打开下载页") }
     }
 
     /**
      * 问宿主要不要解锁；要就弹界面，不要就直接加载。
      */
     private fun gateThenLoad(entry: String) {
-        // ★ 直连快通道：本机已经有这个地址的解锁 Cookie 时，跳过 /auth/status 那一跳。
-        //
-        // 之前无论如何都先问一次「要不要解锁」，多一次往返、解锁页还会闪一下。
-        // Cookie 还在就说明宿主不会再拦，直接加载页面；万一它其实已经失效，
-        // 页面 401 会走原有的自愈路径重新弹解锁页 —— 两边的行为是一致的。
+        // 始终让宿主确认当前解锁凭据是否还有效：本地残留的过期 Cookie 会导致
+        // 跳过解锁直接加载，页面停在 401。把 Cookie 带给 /auth/status，
+        // 有效就直接放行，无效才弹解锁 —— 既不误拦，也不假放行。
         val cookie = CookieManager.getInstance().getCookie(entry).orEmpty()
-        val unlocked = cookie.split(';').any {
-            it.trim().startsWith(UnlockClient.COOKIE_NAME + "=")
-        }
-        if (unlocked) {
-            loadDsh(entry)
-            return
-        }
         lifecycleScope.launch {
-            val required = UnlockClient.required(entry)
+            val required = UnlockClient.required(entry, cookie)
             if (!required) {
                 loadDsh(entry)
                 return@launch
@@ -1954,9 +1968,15 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     /** 保存新增或编辑后的连接；改的是当前那条就顺势重连。 */
     private fun saveConnection(conn: Connection) {
+        val wasCurrent = (conn.id.isNotEmpty() && (
+            ConnectionStore.active(this)?.id == conn.id ||
+                prefs.entryUrl() == ConnectionStore.all(this).firstOrNull { it.id == conn.id }?.url
+            )) || (conn.id.isEmpty() && conn.url == prefs.entryUrl())
         val saved = ConnectionStore.upsert(this, conn)
-        if (saved.url == prefs.entryUrl()) {
+        if (wasCurrent) {
             // 地址被改了，当前这条得重连
+            ConnectionStore.setActive(this, saved.id)
+            prefs.rememberUrl(saved.url)
             switchTo(saved)
         } else {
             refreshConnections()
@@ -1964,13 +1984,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     }
 
     private fun deleteConnection(conn: Connection) {
+        val wasActive = prefs.entryUrl() == conn.url || ConnectionStore.active(this)?.id == conn.id
         ConnectionStore.remove(this, conn.id)
-        val wasActive = prefs.entryUrl() == conn.url
-        prefs.forgetUrl(conn.url)
         if (wasActive) {
             // 删掉的正是当前这条 —— 退到列表里剩下的一条
             val next = ConnectionStore.active(this)
-            if (next != null) switchTo(next) else ui = ui.copy(screen = Screen.Setup)
+            if (next != null) {
+                switchTo(next)
+            } else {
+                ui = ui.copy(screen = Screen.Setup, entryUrl = "", dshReady = false)
+            }
         }
         refreshConnections()
     }
@@ -2393,6 +2416,8 @@ data class ShellState(
     val updateNewer: Boolean = false,
     /** 正在手动检查。 */
     val updateChecking: Boolean = false,
+    /** 最近一次检查更新失败（只对手动检查显示）。 */
+    val updateCheckFailed: Boolean = false,
     /** 本次结果建议的下载地址（镜像优先，官方兜底）。 */
     val updateApkUrl: String = UpdateCheck.APK_URL,
 
@@ -2458,6 +2483,8 @@ private fun Shell(
     onUnlock: (String) -> Unit,
     /** 重新拉起生物识别。 */
     onRetryUnlock: () -> Unit,
+    /** 从生物识别提示切回手输访问密码。 */
+    onUsePassword: () -> Unit,
     /** 更换解锁方式。 */
     onLockMode: (String) -> Unit,
     onOpenConnections: () -> Unit,
@@ -2471,6 +2498,7 @@ private fun Shell(
     updateLatest: String?,
     updateNewer: Boolean,
     updateChecking: Boolean,
+    updateCheckFailed: Boolean,
     updateApkUrl: String,
     onCheckUpdate: () -> Unit,
     onPinWidget: () -> Unit,
@@ -2573,6 +2601,7 @@ private fun Shell(
                 hasStoredPassword = state.lockHasStored,
                 onUnlock = onUnlock,
                 onRetryBiometric = onRetryUnlock,
+                onUsePassword = onUsePassword,
                 onOpenSettings = onOpenSettings,
                 modifier = Modifier.padding(top = stripTotal),
             )
@@ -2662,6 +2691,7 @@ private fun Shell(
                 updateLatest = updateLatest,
                 updateNewer = updateNewer,
                 updateChecking = updateChecking,
+                updateCheckFailed = updateCheckFailed,
                 updateApkUrl = updateApkUrl,
                 onCheckUpdate = onCheckUpdate,
                 lockMode = lockModeState,

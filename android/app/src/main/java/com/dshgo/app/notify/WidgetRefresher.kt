@@ -128,11 +128,14 @@ object WidgetRefresher {
         // 「刷新中」只在前 3 秒里说：它是「我刚点了刷新」的反馈，不是常驻状态。
         val justStarted = flying && System.currentTimeMillis() - lastStartAt < 3_000L
         val fresh = flying && System.currentTimeMillis() - lastStartAt < 20_000L
-        // 已经有上一次成功结果时，不要用「检查中」把时间戳顶掉（用户要的是「保持现有提示 + 刷新中」）。
-        if (lastOkAt > 0) {
-            val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+        val t = if (lastOkAt > 0) {
+            java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
                 .format(java.util.Date(lastOkAt))
-            return if (justStarted) "更新于 $t · 刷新中" else "更新于 $t"
+        } else ""
+        // 只有最近一次结果确实成功时才显示「更新于」；最近失败不能拿旧时间戳掩盖。
+        if (lastOutcome == Outcome.Ok) {
+            return (if (lastOkAt > 0) "更新于 $t" else "已连接") +
+                (if (justStarted) " · 刷新中" else "")
         }
         // ★ 不在飞的时候也不要说「连接中…」：这句话会被当成常驻状态，
         //   用户看到的永远是「连接中」，而不是「到底连上了没有」。
@@ -146,12 +149,8 @@ object WidgetRefresher {
         }
         // 只有「已经连上过」才加「刷新中」：失败状态下再挂一句刷新中，
         // 用户会以为它还在努力，其实是没连上。
-        val suffix = if (justStarted && lastOutcome == Outcome.Ok) " · 刷新中" else ""
-        return if (lastOkAt > 0) {
-            val t = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-                .format(java.util.Date(lastOkAt))
-            (if (base.isEmpty()) "更新于 $t" else "$base · 上次 $t") + suffix
-        } else base + suffix
+        val suffix = if (fresh) " · 检查中…" else ""
+        return (if (lastOkAt > 0) "$base · 上次 $t" else base) + suffix
     }
 
     /**
@@ -253,13 +252,14 @@ object WidgetRefresher {
         val host = base.removePrefix("http://").removePrefix("https://")
         if (host.isEmpty()) return "已连接 DSH"
         val ip = host.substringBefore(':')
-        val fresh = System.currentTimeMillis() - lastOkAt < 90_000L
+        val fresh = lastOutcome == Outcome.Ok && System.currentTimeMillis() - lastOkAt < 90_000L
         val kind = when {
             ip.startsWith("100.") -> "隧道"
             Regex("""^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)""").containsMatchIn(ip) -> "局域网"
             else -> ""
         }
         if (fresh) return if (kind.isEmpty()) "已连接 $ip" else "已连接 $ip（$kind）"
+        if (lastOutcome == Outcome.Locked) return "需要解锁"
         // 连不上了：这里要回答的是「隧道到底起没起」—— 只说「未连接」等于没说。
         val tun = runCatching { com.dshgo.app.tunnel.TsTunnel.tunUp() }.getOrDefault(false)
         return if (tun) "未连接 · 隧道已开但没连上" else "未连接 · 隧道没启动"

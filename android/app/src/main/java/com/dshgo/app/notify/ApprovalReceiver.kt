@@ -4,6 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.dshgo.app.data.DshApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * 通知栏「允许 / 拒绝」两个按钮的落点。
@@ -41,8 +44,17 @@ class ApprovalReceiver : BroadcastReceiver() {
             reason = reason,
         )
 
-        // 无论成不成功都要撤掉通知并摘掉待办 —— 否则会出现「点过了通知还在」，
-        // 用户会反复点，而那条 waterfall 早就不在了。
-        SessionWatcher.answer(ask, allow)
+        // 网络回执放到后台做，避免在 BroadcastReceiver 主线程上阻塞；
+        // goAsync 给协程争取收尾时间，并在结束时明确告知系统。
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                // 无论成不成功都要撤掉通知并摘掉待办 —— 否则会出现「点过了通知还在」，
+                // 用户会反复点，而那条 waterfall 早就不在了。
+                SessionWatcher.answer(ask, allow)
+            } finally {
+                pending.finish()
+            }
+        }
     }
 }

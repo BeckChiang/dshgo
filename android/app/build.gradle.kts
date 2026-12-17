@@ -26,8 +26,8 @@ android {
         applicationId = "com.beck.dshgo"
         minSdk = 26
         targetSdk = 35
-        versionCode = 108
-        versionName = "4.5.0-beck.65"
+        versionCode = 109
+        versionName = "4.5.0-beck.66"
     }
 
     signingConfigs {
@@ -77,8 +77,14 @@ android {
     }
 
     packaging {
+        // 原生库压缩进 APK：gomobile 的 libgojni.so 未压缩时约 24MB，deflate 后约 9MB。
+        // 代价是安装时由系统解压一次（installed size 略增），换来安装包从约 28MB 降到约 12MB。
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources.excludes += setOf(
-            "/META-INF/{AL2.0,LGPL2.1}",
+            "/META-INF/AL2.0",
+            "/META-INF/LGPL2.1",
             "/META-INF/DEPENDENCIES",
         )
     }

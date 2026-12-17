@@ -3,6 +3,7 @@ package com.dshgo.app.data
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.dshgo.app.Prefs
 
 /**
  * 自动选路：只有「确认自己在同一个局域网里」才用局域网地址，其余一律用 Tailscale 地址。
@@ -26,23 +27,47 @@ object AutoRoute {
 
     fun onWifi(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        fun usable(caps: NetworkCapabilities?): Boolean =
+            caps != null &&
+                (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+
+        // Tailscale 的 VPN 成为 activeNetwork 时，直接看 activeNetwork 会把「明明连着 Wi-Fi」
+        // 误判成非 Wi-Fi，于是自动选路永远只走隧道。这里扫一遍所有网络找底层 Wi-Fi/以太网。
+        runCatching {
+            for (n in cm.allNetworks) {
+                if (usable(cm.getNetworkCapabilities(n))) return true
+            }
+        }
         val network = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(network) ?: return false
-        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+        return usable(cm.getNetworkCapabilities(network))
     }
 
     /** 返回应当使用的地址；null 表示保持不变。 */
     fun pick(context: Context, connections: List<Connection>, current: String?): String? {
         if (connections.isEmpty()) return null
-        val lan = connections.firstOrNull { isLanUrl(it.url) }?.url
-        val tail = connections.firstOrNull { isTailscaleUrl(it.url) }?.url
+        val prefs = context.getSharedPreferences("dshgo_connect", Context.MODE_PRIVATE)
+        if (!prefs.getBoolean("auto_route", true)) return null
+
+        // 只考虑当前这台电脑的地址：多台电脑混在一起时，pick 到另一台的地址会让
+        // 页面突然跳到别的电脑。
+        val cur = Prefs.normalize(current.orEmpty())
+        val currentDevice = connections.firstOrNull { Prefs.normalize(it.url) == cur }?.deviceId
+        val pool = if (!currentDevice.isNullOrBlank()) {
+            connections.filter { it.deviceId == currentDevice }
+        } else {
+            connections
+        }
+        if (pool.isEmpty()) return null
+        val lan = pool.firstOrNull { isLanUrl(it.url) }?.url
+        val tail = pool.firstOrNull { isTailscaleUrl(it.url) }?.url
         return when {
             // 不在 Wi-Fi 上：一定走隧道；没有隧道地址就保持原样（让页面自己报错更诚实）
-            !onWifi(context) -> tail
+            !onWifi(context) -> tail?.takeIf { cur.isEmpty() || Prefs.normalize(it) != cur }
             // 在同一局域网：优先局域网地址，没有就用隧道
-            lan != null && current != null && isTailscaleUrl(current) -> lan
-            lan == null -> tail
+            lan != null && cur.isNotEmpty() && isTailscaleUrl(cur) -> lan
+            lan == null -> tail?.takeIf { cur.isEmpty() || Prefs.normalize(it) != cur }
             else -> null
         }
     }

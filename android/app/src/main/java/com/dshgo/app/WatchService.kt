@@ -50,6 +50,8 @@ class WatchService : Service() {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var connectivity: android.net.ConnectivityManager? = null
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -80,7 +82,8 @@ class WatchService : Service() {
         // 网络一变就让小组件重新取数：系统周期更新是 0，光靠下面的节拍会一直停在旧数据上。
         runCatching {
             val cm = getSystemService(android.net.ConnectivityManager::class.java)
-            cm?.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+            connectivity = cm
+            val cb = object : android.net.ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: android.net.Network) {
                     // 切网络（家里 → 蜂窝 / 先开了别的 VPN）后隧道最容易掉，
                     // 这里立刻补一次自动拉起，别等 15 s 那一拍。
@@ -89,7 +92,9 @@ class WatchService : Service() {
                     com.dshgo.app.data.EventLog.event(this@WatchService, "net", "default network changed")
                     runCatching { WidgetRefresher.refresh(this@WatchService, force = true) }
                 }
-            })
+            }
+            networkCallback = cb
+            cm?.registerDefaultNetworkCallback(cb)
         }
 
         val power = getSystemService(android.os.PowerManager::class.java)
@@ -159,7 +164,15 @@ class WatchService : Service() {
         val live = runCatching {
             NotificationManagerCompat.from(this).activeNotifications.any { it.id == NOTIF_ID }
         }.getOrDefault(true)
-        if (live) return
+        if (live) {
+            // 通知还在时也刷新内容与通道标签：清过缓存、换过网络后标题/正文不应停在旧值。
+            runCatching {
+                NotificationCenter.updateForeground(
+                    this, WidgetRefresher.channelLabel(this), SessionWatcher.summary.value,
+                )
+            }
+            return
+        }
         runCatching {
             startForegroundTyped(
                 NotificationCenter.foreground(
@@ -173,6 +186,11 @@ class WatchService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
     override fun onDestroy() {
+        runCatching {
+            networkCallback?.let { connectivity?.unregisterNetworkCallback(it) }
+        }
+        networkCallback = null
+        connectivity = null
         scope.cancel()
         super.onDestroy()
     }

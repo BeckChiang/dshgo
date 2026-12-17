@@ -199,15 +199,16 @@ object NotificationCenter {
     }
 
     /** 是否有权发通知（Android 13+ 需要运行时授权）。 */
-    fun granted(ctx: Context): Boolean =
+    fun granted(ctx: Context): Boolean = (
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
                 ctx,
                 android.Manifest.permission.POST_NOTIFICATIONS,
             ) == PackageManager.PERMISSION_GRANTED
         } else {
-            NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+            true
         }
+        ) && NotificationManagerCompat.from(ctx).areNotificationsEnabled()
 
     fun post(ctx: Context, notice: SessionWatcher.Notice) {
         if (!granted(ctx)) return

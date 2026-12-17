@@ -57,18 +57,22 @@ object UnlockClient {
     }
 
     /** 宿主有没有设密码。问不到时当作"没设"（保持可用优先）。 */
-    suspend fun required(baseUrl: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun required(baseUrl: String, cookie: String? = null): Boolean = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder()
+            val builder = Request.Builder()
                 .url(baseUrl.trimEnd('/') + STATUS_PATH)
                 .header("User-Agent", UA)
-                .build()
+            if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
+            val req = builder.build()
             client.newCall(req).execute().use { resp ->
                 // 401 = 闸门正在拦我们（没解锁 / 解锁 cookie 的 authority 失效），
                 // 这种情况必须当作"需要解锁"，否则会直接去加载，得到一张卡住的页面，
                 // 只有用户手动点刷新才走到解锁流程 —— 表现就是"点通知进来一直转圈"。
                 if (resp.code == 401) return@use true
                 if (!resp.isSuccessful) return@use false
+                // 带 Cookie 仍返回 200 = 门已经放行，无需再让用户解锁。
+                // 不要把 hasPassword 当作“当前会话被锁”——那是宿主是否设过密码。
+                if (!cookie.isNullOrBlank()) return@use false
                 JSONObject(resp.body?.string().orEmpty()).optBoolean("hasPassword", false)
             }
         }.getOrDefault(false)
