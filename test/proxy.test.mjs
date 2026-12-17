@@ -161,7 +161,7 @@ test('首屏补 ?token=，拿到 cookie 后不再补', async (t) => {
   // ② 带上 cookie 再访问 → 不能再补 token（否则每次导航多一跳）
   const second = await fetchThrough(addr.port, '/', {
     host: '192.168.1.50:3081',
-    cookie: COOKIE,
+    cookie: `${COOKIE}=v1.signed`,
     accept: 'text/html,application/xhtml+xml',
   });
   assert.equal(second.status, 200);
@@ -263,7 +263,10 @@ test('自描述端点转发给上游，由 web server 路由来答', async (t) =
   });
 
   const before = up.seen.length;
-  await fetchThrough(addr.port, INFO_PATH, { host: '192.168.1.50:3081' });
+  await fetchThrough(addr.port, INFO_PATH, {
+    host: '192.168.1.50:3081',
+    accept: 'application/json',
+  });
 
   // 关键：必须打到上游。早期版本由代理自己答，于是「本机直连 3080」这条路上
   // 端点根本不存在 —— 设置页只能显示一句含糊的「未在监听」。
