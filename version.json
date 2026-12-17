@@ -1,6 +1,6 @@
 {
-  "version": "4.5.0-beck.44",
+  "version": "4.5.0-beck.65",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "探测带上解锁 Cookie：已解锁的电脑不再显示「需要密码登录」"
+  "notes": "移动端性能与稳定性优化；R8 裁剪后 APK 体积缩小约 18%"
 }

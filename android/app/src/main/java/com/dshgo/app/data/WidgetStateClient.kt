@@ -8,6 +8,9 @@ import android.os.Build
 import android.webkit.CookieManager
 import com.dshgo.app.Prefs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,8 +28,8 @@ object WidgetStateClient {
 
     private const val PATH = "/__dshgo__/widget/state"
 
-    /** 拉多少条会话：最多显示 5 条，多拉一点留给「切工作区」后免请求重绘。 */
-    private const val SESSION_LIMIT = 20
+    /** 拉多少条会话：小组件每个工作区最多显示 5 条，留一点余量即可，别让宿主白读投影。 */
+    private const val SESSION_LIMIT = 8
 
     /**
      * 小组件场景要能等到慢的那一次：宿主侧小组件端点要按会话逐条读投影，
@@ -74,7 +77,7 @@ object WidgetStateClient {
             EventLog.event(ctx, "widget", "no-candidates")
             return@withContext Result.Failed("未配置入口地址")
         }
-        val bases = reorderByReachability(preferred)
+        val bases = reorderByReachability(ctx, preferred)
         // 小组件失败以前完全静默：用户只看到「未连接」，日志里一个字都没有，
         // 根本分不清是地址没配、网络不通还是端点报错。每次尝试都落一条。
         EventLog.event(ctx, "widget", "try " + bases.joinToString(",") { short(it) })
@@ -136,14 +139,25 @@ object WidgetStateClient {
      * 每条最多等 600ms：够局域网/隧道握手，又不至于让小组件刷新卡住。
      * 可达的排前面（保持原来的偏好顺序），全不可达就原样返回，让后面的 HTTP 请求给出具体原因。
      */
-    private fun reorderByReachability(bases: List<String>): List<String> {
+    private suspend fun reorderByReachability(ctx: Context, bases: List<String>): List<String> {
         if (bases.size < 2) return bases
-        val reachable = ArrayList<String>(bases.size)
-        val others = ArrayList<String>(bases.size)
-        for (base in bases) {
-            if (tcpReachable(base)) reachable.add(base) else others.add(base)
+        // 上次成功的那条排最前：主/备两条都通时先走熟路，少一次「先打到备路再切」。
+        val lastOk = runCatching {
+            ctx.getSharedPreferences("dshgo_widget", Context.MODE_PRIVATE)
+                .getString("last_ok_base", "").orEmpty()
+        }.getOrDefault("")
+        val preferred = if (lastOk.isNotBlank() && lastOk in bases) {
+            listOf(lastOk) + bases.filter { it != lastOk }
+        } else {
+            bases
         }
-        return if (reachable.isEmpty()) bases else reachable + others
+        // 每条 600ms 超时是串行都要等一遍（两条 1.2s）；并发探，总耗时封顶 600ms。
+        return coroutineScope {
+            val flags = preferred.map { base -> async { base to tcpReachable(base) } }.awaitAll()
+            val reachable = flags.filter { it.second }.map { it.first }
+            val others = flags.filterNot { it.second }.map { it.first }
+            if (reachable.isEmpty()) preferred else reachable + others
+        }
     }
 
     /** 日志里只写 host:port，别把整条 URL 塞进事件流水。 */

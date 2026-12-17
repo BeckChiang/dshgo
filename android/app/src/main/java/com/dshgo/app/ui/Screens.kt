@@ -717,6 +717,8 @@ fun SettingsSheet(
     updateError: String?,
     /** 开始应用内下载并安装。 */
     onInstall: () -> Unit,
+    /** 取消正在进行的应用内下载。 */
+    onCancelUpdate: () -> Unit,
     scale: Float,
     onScale: (Float) -> Unit,
     onLayout: (String) -> Unit,
@@ -1234,15 +1236,27 @@ fun SettingsSheet(
                                 )
                             }
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                buildString {
-                                    append(fmtSize(updateBytes))
-                                    if (updateTotal > 0) append(" / ").append(fmtSize(updateTotal))
-                                    if (pct != null) append("　").append(pct).append("%")
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    buildString {
+                                        append(fmtSize(updateBytes))
+                                        if (updateTotal > 0) append(" / ").append(fmtSize(updateTotal))
+                                        if (pct != null) append("　").append(pct).append("%")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = onCancelUpdate,
+                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                ) {
+                                    Text("取消下载", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
 
                         updateError?.let { err ->

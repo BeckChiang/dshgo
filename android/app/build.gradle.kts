@@ -26,8 +26,8 @@ android {
         applicationId = "com.beck.dshgo"
         minSdk = 26
         targetSdk = 35
-        versionCode = 107
-        versionName = "4.5.0-beck.64"
+        versionCode = 108
+        versionName = "4.5.0-beck.65"
     }
 
     signingConfigs {
@@ -51,10 +51,9 @@ android {
             isMinifyEnabled = false
         }
         release {
-            // 上游原本开 R8 + 资源压缩（体积差一个数量级），但那一步在本机要跑十几分钟且
-            // 容易在中途被打断。侧载自用阶段关掉，等正式发版再打开。
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // 发版默认开 R8 代码裁剪 + 资源压缩：Compose 与 OkHttp 的未用类会被删掉。
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

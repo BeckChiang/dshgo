@@ -7,6 +7,8 @@
 
 # OkHttp 内部有反射读取的属性
 -keepattributes Signature, InnerClasses, EnclosingMethod
+-keepattributes SourceFile, LineNumberTable
+-renamesourcefileattribute SourceFile
 -keepclassmembers class * extends java.lang.Enum { *; }
 
 # JSON 相关：org.json 是 framework 自带，无需 keep。

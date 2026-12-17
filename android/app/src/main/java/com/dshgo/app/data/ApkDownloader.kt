@@ -3,8 +3,11 @@ package com.dshgo.app.data
 import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
+import com.dshgo.app.BuildConfig
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -61,6 +64,35 @@ object ApkDownloader {
 
     fun clear(ctx: Context) {
         runCatching { targetFile(ctx).delete() }
+        runCatching { sysTarget(ctx).delete() }
+        runCatching { File(targetFile(ctx).parentFile, "${targetFile(ctx).name}.part").delete() }
+    }
+
+    /**
+     * 安装前校验：包名必须是本应用，且 versionCode 必须比当前版本高。
+     *
+     * 旧缓存 APK 的 versionCode 一样或不大于当前版本时，安装器会直接失败，
+     * 或者装回一个旧版本；这里先把它挡掉并给出可读原因。
+     * 返回 null 表示校验通过。
+     */
+    fun validationError(ctx: Context, apk: File, currentVersionCode: Int = BuildConfig.VERSION_CODE): String? {
+        if (!apk.exists() || apk.length() <= 0L) return "安装包不存在或为空"
+        val info = runCatching {
+            ctx.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+        }.getOrNull() ?: return "下载的安装包无法解析"
+        if (info.packageName != ctx.packageName) return "安装包不是本应用"
+        val code = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                info.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode.toLong()
+            }
+        }.getOrDefault(0L)
+        if (code <= currentVersionCode.toLong()) {
+            return "安装包版本不比当前版本新（${code} ≤ $currentVersionCode）"
+        }
+        return null
     }
 
     /**
@@ -74,21 +106,24 @@ object ApkDownloader {
         onProgress: (Progress) -> Unit,
     ): File = withContext(Dispatchers.IO) {
         val out = targetFile(ctx)
+        val part = File(out.parentFile, "${out.name}.part")
         // 先删旧的：上次下到一半的文件还在的话，看起来"已经有了"，实际是坏的
         runCatching { out.delete() }
+        runCatching { part.delete() }
 
         val resp = client.newCall(Request.Builder().url(url).build()).execute()
-        resp.use {
-            if (!it.isSuccessful) error("HTTP ${it.code}")
-            val body = it.body ?: error("响应没有内容")
+        resp.use { r ->
+            if (!r.isSuccessful) error("HTTP ${r.code}")
+            val body = r.body ?: error("响应没有内容")
             val total = body.contentLength()
 
             body.byteStream().use { input ->
-                out.outputStream().use { sink ->
+                part.outputStream().use { sink ->
                     val buf = ByteArray(64 * 1024)
                     var done = 0L
                     onProgress(Progress(0, total))
                     while (true) {
+                        currentCoroutineContext().ensureActive()
                         // ★ 收够 Content-Length 就停，**不要**等对端关连接。
                         //
                         // 实测踩过：GitHub 的 release 资源走 CDN，响应头带 Content-Length
@@ -108,9 +143,13 @@ object ApkDownloader {
             }
 
             // 服务端给了长度就核对 —— 代理截断的 200 只有这里能发现
-            if (total > 0 && out.length() != total) {
-                runCatching { out.delete() }
-                error("下载不完整（$total 字节只拿到 ${out.length()}）")
+            if (total > 0 && part.length() != total) {
+                runCatching { part.delete() }
+                error("下载不完整（$total 字节只拿到 ${part.length()}）")
+            }
+            if (!part.renameTo(out)) {
+                part.copyTo(out, overwrite = true)
+                runCatching { part.delete() }
             }
         }
         out
@@ -147,6 +186,13 @@ object ApkDownloader {
         return runCatching { dm.enqueue(req) }.getOrNull()
     }
 
+    /** 取消系统下载任务，并清掉它可能已经写了一半的文件。 */
+    fun cancelSystem(ctx: Context, id: Long) {
+        val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
+        if (dm != null) runCatching { dm.remove(id) }
+        runCatching { sysTarget(ctx).delete() }
+    }
+
     /**
      * 等系统下载结束，成功后把文件挪到 [targetFile] 供安装器使用。
      */
@@ -170,11 +216,17 @@ object ApkDownloader {
                     DownloadManager.STATUS_SUCCESSFUL -> {
                         val src = sysTarget(ctx)
                         if (!src.exists() || src.length() <= 0) error("系统下载完成但没有文件")
-                        val out = targetFile(ctx)
-                        runCatching { out.delete() }
-                        src.copyTo(out, overwrite = true)
-                        runCatching { src.delete() }
-                        return@withContext out
+                        // 直接返回外部文件：FileProvider 已声明 external-files-path，
+                        // 安装器可以直接读，不用再整包复制一遍。
+                        if (c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) ==
+                            DownloadManager.STATUS_SUCCESSFUL
+                        ) {
+                            val expected = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                            if (expected > 0 && src.length() != expected) {
+                                error("系统下载不完整（$expected 字节只拿到 ${src.length()}）")
+                            }
+                        }
+                        return@withContext src
                     }
                     DownloadManager.STATUS_FAILED -> {
                         val reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))

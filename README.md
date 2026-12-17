@@ -4,11 +4,11 @@
 
 Fnh Go 是 [xiazhi88/dshgo](https://github.com/xiazhi88/dshgo)（MIT）的社区分支（fork）。上游提供了「把只监听 `127.0.0.1` 的 `dsh web` 反代到局域网 + Android App」的完整底座；本分支在它之上重做了连接与设备管理、内嵌了 Tailscale 隧道、补齐了深色模式与图标体系。
 
-当前版本：**App `4.5.0-beck.48`（versionCode 91）**、**插件 `2.1.0`**。
+当前版本：**App `4.5.0-beck.65`（versionCode 108）**、**插件 `2.1.7`**。
 
 两个版本号**互相独立**：App 用 `4.5.0-beck.N`，插件用普通 semver（`2.x.y`）。
 插件只跟宿主侧代码走，改了插件不一定要出 App。插件版本在 App 的设备列表与设备详情里
-以 `v2.1.0` 显示（来自 `/__dshgo__/info` 的 `version`），插件自己的记录见
+以 `v2.1.7` 显示（来自 `/__dshgo__/info` 的 `version`），插件自己的记录见
 [`CHANGELOG.md`](./CHANGELOG.md)。
 
 ## 与上游的差别

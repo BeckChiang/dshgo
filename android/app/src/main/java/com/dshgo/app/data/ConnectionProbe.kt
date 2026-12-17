@@ -3,6 +3,7 @@ package com.dshgo.app.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -117,18 +118,25 @@ object ConnectionProbe {
         val base = url.trimEnd('/')
         val started = System.currentTimeMillis()
 
-        // 带上解锁 Cookie 再探：手机里已经有 30 天的解锁凭据时，
-        // /info 会正常返回 200 —— 列表就不该再写「需要密码登录」。
-        // 以前这里裸探，于是「点进去直接能开」与「列表说要密码」长期自相矛盾。
-        val info = runCatching { getJson("$base/__dshgo__/info", cookie) }
-            .getOrElse { t ->
+        // /info 与 /auth/status 都是免解锁端点。以前串行请求，连接列表每张卡
+        // 最坏要等两个 2.5s 超时；现在同一地址的两个请求并发发出，
+        // 密码状态失败不影响「在线」这个判断 —— 少一个字段而已。
+        coroutineScope {
+            // 带上解锁 Cookie 再探：手机里已经有 30 天的解锁凭据时，
+            // /info 会正常返回 200 —— 列表就不该再写「需要密码登录」。
+            // 以前这里裸探，于是「点进去直接能开」与「列表说要密码」长期自相矛盾。
+            val infoDeferred = async { runCatching { getJson("$base/__dshgo__/info", cookie) } }
+            val authDeferred = async { runCatching { getJson("$base/__dshgo__/auth/status") } }
+
+            val info = infoDeferred.await().getOrElse { t ->
                 // 开了访问密码时，非导航请求一律 401 —— 那是「这台电脑在线，只是要密码」，
                 // 不是「连不上」。以前这里直接判 offline 并把 HTTP 401 标红，把人劝退了。
                 //
                 // 401 的响应体里带着设备身份（插件从 0.2.0 起会带）：解锁前拿不到
                 // /info，只能靠它把这条「要密码」并回同一台电脑，否则一台电脑会有两张卡。
+                authDeferred.cancel()
                 if (t is HttpError && t.code == 401) {
-                    return@withContext Status(
+                    return@coroutineScope Status(
                         reachable = true,
                         locked = true,
                         ms = System.currentTimeMillis() - started,
@@ -138,42 +146,44 @@ object ConnectionProbe {
                         error = "",
                     )
                 }
-                return@withContext Status(
+                return@coroutineScope Status(
                     reachable = false,
                     ms = System.currentTimeMillis() - started,
                     error = friendly(t),
                 )
             }
 
-        // 确认对面确实是 dshgo 的转发层，而不是同网段某个碰巧开了端口的东西
-        if (info.optString("name") != "dshgo") {
-            return@withContext Status(
-                reachable = false,
-                ms = System.currentTimeMillis() - started,
-                error = "这个地址上不是 dshgo",
+            // 确认对面确实是 dshgo 的转发层，而不是同网段某个碰巧开了端口的东西
+            if (info.optString("name") != "dshgo") {
+                authDeferred.cancel()
+                return@coroutineScope Status(
+                    reachable = false,
+                    ms = System.currentTimeMillis() - started,
+                    error = "这个地址上不是 dshgo",
+                )
+            }
+
+            val ms = System.currentTimeMillis() - started
+            val needsPassword = authDeferred.await().getOrNull()
+                ?.optBoolean("hasPassword", false)
+                ?: info.optBoolean("hasPassword", false)
+
+            Status(
+                reachable = true,
+                listening = info.optBoolean("listening", false),
+                // 老版本插件没有这个字段：缺省按 true，免得升级前所有人一起报「上游没起」
+                upstreamReachable = info.optBoolean("upstreamReachable", true),
+                ms = ms,
+                version = info.optString("version"),
+                latestVersion = info.optString("latestVersion"),
+                needsPassword = needsPassword,
+                upstreamPort = info.optInt("upstreamPort", 0),
+                deviceId = info.optString("deviceId"),
+                deviceName = info.optString("deviceName"),
+                lanUrls = info.optJSONObject("addrs")?.optJSONArray("lan").toStringList(),
+                tailUrls = info.optJSONObject("addrs")?.optJSONArray("tail").toStringList(),
             )
         }
-
-        val ms = System.currentTimeMillis() - started
-        // 密码状态是另一个端点。它失败不影响「在线」这个判断 —— 少一个字段而已
-        val needsPassword = runCatching { getJson("$base/__dshgo__/auth/status") }
-            .getOrNull()?.optBoolean("hasPassword", false) ?: false
-
-        Status(
-            reachable = true,
-            listening = info.optBoolean("listening", false),
-            // 老版本插件没有这个字段：缺省按 true，免得升级前所有人一起报「上游没起」
-            upstreamReachable = info.optBoolean("upstreamReachable", true),
-            ms = ms,
-            version = info.optString("version"),
-            latestVersion = info.optString("latestVersion"),
-            needsPassword = needsPassword,
-            upstreamPort = info.optInt("upstreamPort", 0),
-            deviceId = info.optString("deviceId"),
-            deviceName = info.optString("deviceName"),
-            lanUrls = info.optJSONObject("addrs")?.optJSONArray("lan").toStringList(),
-            tailUrls = info.optJSONObject("addrs")?.optJSONArray("tail").toStringList(),
-        )
     }
 
     private fun org.json.JSONArray?.toStringList(): List<String> {

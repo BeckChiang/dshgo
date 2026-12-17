@@ -27,7 +27,15 @@ import com.dshgo.app.data.AddressPicker
 import com.dshgo.app.tunnel.TsTunnel
 import android.util.Log
 import android.net.ConnectivityManager
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.lifecycleScope
 import com.dshgo.app.data.UpdateCheck
 import android.annotation.SuppressLint
@@ -204,6 +212,12 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var loadTimeout: Runnable? = null
+    private var updateCheckJob: Job? = null
+    private var updateJob: Job? = null
+    private var updateSysId: Long? = null
+    private var updateGeneration = 0
+    private var connectionsJob: Job? = null
+    private var connectionsGeneration = 0
 
     /**
      * 自己发请求用的客户端。用于 `shouldInterceptRequest` 里取主文档来改写
@@ -424,6 +438,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     updateTotal = ui.updateTotal,
                     updateError = ui.updateError,
                     onInstall = { startUpdateDownload(ui.updateApkUrl) },
+                    onCancelUpdate = { cancelUpdateDownload() },
                     onDownload = { url -> openDownload(url) },
                     onOpenPanel = {
                         SessionWatcher.markAllSeen()
@@ -735,7 +750,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 ) 0xFF0B0E14.toInt() else 0xFFF4F6F9.toInt()
             )
         }
-        WebView.setWebContentsDebuggingEnabled(true)
+        // 只在 debug 构建打开远程调试；release 里关掉，避免本机任意 adb 调试页面。
+        WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
 
         v.settings.apply {
             javaScriptEnabled = true
@@ -751,7 +767,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             allowContentAccess = true          // 附件上传要读 content://
             // 不覆盖 UA：DSH 按视口宽度决定移动/桌面布局，手机平板各就各位
         }
-        CookieManager.getInstance().setAcceptThirdPartyCookies(v, true)
+        // DSH 页面与 dshgo 反代同源，只用自己的 cookie；不收第三方 cookie。
+        CookieManager.getInstance().setAcceptThirdPartyCookies(v, false)
 
         v.webViewClient = object : WebViewClient() {
 
@@ -890,20 +907,27 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 filePathCallback?.onReceiveValue(null)
                 filePathCallback = callback
 
-                // 正好有一张从别的应用分享进来的图？直接把它交出去。
+                // 正好有从别的应用分享进来的图？直接把它们交出去。
                 //
                 // 这是「分享进 DSH」的另一半：分享时图片已经落到私有目录，
                 // 用户回到 DSH 点「附件」就应该是把那张图发出去，而不是又弹一次
                 // 文件选择器让他重新找一遍。
-                ShareInbox.consumePendingImage(this@MainActivity)?.let { (file, name) ->
-                    // 必须叫这个名字，页面才会把它当图片附件处理
-                    val named = File(file.parentFile, name)
-                    runCatching { file.renameTo(named) }
-                    val target = if (named.exists()) named else file
-                    ShareInbox.clearPendingImage(this@MainActivity)
-                    filePathCallback = null
-                    callback.onReceiveValue(arrayOf(Uri.fromFile(target)))
-                    return true
+                val pending = ShareInbox.pendingImages(this@MainActivity)
+                if (pending.isNotEmpty()) {
+                    val uris = pending.mapNotNull { f ->
+                        runCatching {
+                            FileProvider.getUriForFile(
+                                this@MainActivity,
+                                "${packageName}.fileprovider",
+                                f,
+                            )
+                        }.getOrNull()
+                    }
+                    if (uris.isNotEmpty()) {
+                        filePathCallback = null
+                        callback.onReceiveValue(uris.toTypedArray())
+                        return true
+                    }
                 }
 
                 return try {
@@ -1480,18 +1504,24 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
      * 国内直连 GitHub 时常不通，不该因此让界面出现报错或卡顿。
      */
     private fun checkUpdate(force: Boolean = false) {
+        if (updateCheckJob?.isActive == true) return
         if (force) ui = ui.copy(updateChecking = true)
-        Thread({
-            val r = UpdateCheck.check(this, BuildConfig.VERSION_NAME, force)
-            handler.post {
-                ui = ui.copy(
-                    updateLatest = r.latest,
-                    updateNewer = r.newer,
-                    updateApkUrl = r.apkUrl,
-                    updateChecking = false,
-                )
+        updateCheckJob = lifecycleScope.launch {
+            val r = withContext(Dispatchers.IO) {
+                runCatching { UpdateCheck.check(this@MainActivity, BuildConfig.VERSION_NAME, force) }
+                    .getOrNull()
             }
-        }, "dsh-update-check").start()
+            if (r == null) {
+                if (force) ui = ui.copy(updateChecking = false)
+                return@launch
+            }
+            ui = ui.copy(
+                updateLatest = r.latest,
+                updateNewer = r.newer,
+                updateApkUrl = r.apkUrl,
+                updateChecking = false,
+            )
+        }
     }
 
     /**
@@ -1508,45 +1538,104 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private fun startUpdateDownload(url: String) {
         if (ui.updatePhase == "downloading") return
         val target = url.ifEmpty { UpdateCheck.APK_URL }
+        // 开始新一轮前清掉上一轮遗留的缓存 APK / 系统下载任务，防止装到旧包。
+        updateJob?.cancel()
+        updateSysId?.let { id -> runCatching { ApkDownloader.cancelSystem(this, id) } }
+        updateSysId = null
+        ApkDownloader.clear(this)
+        val gen = ++updateGeneration
         ui = ui.copy(updatePhase = "downloading", updateBytes = 0, updateTotal = 0, updateError = null)
 
-        lifecycleScope.launch {
+        updateJob = lifecycleScope.launch {
             fun report(p: ApkDownloader.Progress) {
-                handler.post { ui = ui.copy(updateBytes = p.bytes, updateTotal = p.total) }
+                handler.post {
+                    if (gen == updateGeneration && ui.updatePhase == "downloading") {
+                        ui = ui.copy(updateBytes = p.bytes, updateTotal = p.total)
+                    }
+                }
             }
 
             // ★ 先交给系统下载器：它走手机默认网络（用户开的代理 / VPN 照常生效），
             //   不受本进程「隧道内 DNS」的影响，还带断点续传 —— 用户反馈的
             //   「开着 VPN 时 App 内下载一直 0 字节」就是后者导致的。
-            var firstError: String? = null
-            val sysId = ApkDownloader.enqueueSystem(this@MainActivity, target)
-            if (sysId != null) {
-                runCatching { ApkDownloader.awaitSystem(this@MainActivity, sysId, ::report) }
-                    .onFailure { firstError = it.message ?: "系统下载失败" }
-            } else {
-                firstError = "系统下载器不可用"
-            }
+            try {
+                var firstError: String? = null
+                var apk: File? = null
+                val sysId = ApkDownloader.enqueueSystem(this@MainActivity, target)
+                if (sysId != null) {
+                    updateSysId = sysId
+                    try {
+                        apk = ApkDownloader.awaitSystem(this@MainActivity, sysId, ::report)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        firstError = t.message ?: "系统下载失败"
+                        runCatching { ApkDownloader.cancelSystem(this@MainActivity, sysId) }
+                    }
+                } else {
+                    firstError = "系统下载器不可用"
+                }
+                currentCoroutineContext().ensureActive()
 
-            if (ApkDownloader.existing(this@MainActivity)?.length()?.let { it > 0 } != true) {
-                // 系统下载没成：退回自带实现，再试一次同一个地址
-                runCatching {
-                    ApkDownloader.download(this@MainActivity, target, ::report)
-                }.onFailure {
-                    ui = ui.copy(
-                        updatePhase = "failed",
-                        updateError = listOfNotNull(firstError, it.message).joinToString("；"),
-                    )
+                if (apk == null) {
+                    // 系统下载没成：退回自带实现，再试一次同一个地址
+                    try {
+                        apk = ApkDownloader.download(this@MainActivity, target, ::report)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        apk = null
+                        firstError = listOfNotNull(firstError, t.message).joinToString("；")
+                            .ifBlank { "下载失败" }
+                    }
+                }
+                currentCoroutineContext().ensureActive()
+
+                val got = apk
+                if (got == null) {
+                    if (gen == updateGeneration) {
+                        ui = ui.copy(updatePhase = "failed", updateError = firstError ?: "下载失败")
+                    }
                     return@launch
                 }
+                // 旧缓存 APK / 半截包 / 不对的包、以及 versionCode 不升反降的包，
+                // 都在交给安装器之前挡掉，而不是让安装器抛一句看不懂的失败。
+                val bad = ApkDownloader.validationError(this@MainActivity, got)
+                if (bad != null) {
+                    runCatching { got.delete() }
+                    ApkDownloader.clear(this@MainActivity)
+                    if (gen == updateGeneration) {
+                        ui = ui.copy(updatePhase = "failed", updateError = bad)
+                    }
+                    return@launch
+                }
+                if (gen == updateGeneration) {
+                    ui = ui.copy(updatePhase = "ready")
+                    launchInstaller(got)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                if (gen == updateGeneration) {
+                    ui = ui.copy(updatePhase = "failed", updateError = t.message ?: "下载失败")
+                }
+            } finally {
+                if (gen == updateGeneration) updateSysId = null
             }
+        }
+    }
 
-            val apk = ApkDownloader.existing(this@MainActivity)
-            if (apk == null) {
-                ui = ui.copy(updatePhase = "failed", updateError = firstError ?: "下载失败")
-                return@launch
-            }
-            ui = ui.copy(updatePhase = "ready")
-            launchInstaller(apk)
+    /** 用户取消下载：停止协程、撤掉 DownloadManager 任务、清掉半截文件。 */
+    private fun cancelUpdateDownload() {
+        val id = updateSysId
+        updateSysId = null
+        updateJob?.cancel()
+        updateJob = null
+        updateGeneration++
+        if (id != null) runCatching { ApkDownloader.cancelSystem(this, id) }
+        ApkDownloader.clear(this)
+        if (ui.updatePhase == "downloading") {
+            ui = ui.copy(updatePhase = "idle", updateBytes = 0, updateTotal = 0, updateError = null)
         }
     }
 
@@ -1685,18 +1774,30 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private fun refreshConnections() {
         val list = ConnectionStore.all(this)
         ui = ui.copy(connections = list, activeConnId = ConnectionStore.activeId(this))
-        if (list.isEmpty()) return
+        connectionsJob?.cancel()
+        connectionsGeneration++
+        val gen = connectionsGeneration
+        if (list.isEmpty()) {
+            ui = ui.copy(probing = false)
+            return
+        }
         ui = ui.copy(probing = true)
-        lifecycleScope.launch {
+        connectionsJob = lifecycleScope.launch {
             // 把 WebView 里已有的 Cookie 带上再探：已经解锁过的电脑会直接回 200，
             // 列表就显示「可以连接 · 在线」，而不是写着「需要密码登录」、点进去却能直开。
             val cm = CookieManager.getInstance()
             val cookieOf: (String) -> String? = { url ->
                 runCatching { cm.getCookie(url) }.getOrNull()
             }
-            val statuses = runCatching {
+            val statuses = try {
                 ConnectionProbe.probeAll(list, cookieOf)
-            }.getOrDefault(emptyMap())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyMap()
+            }
+            // 上一轮没取消干净的结果一律丢弃，避免旧探测覆盖新状态。
+            if (!isActive || gen != connectionsGeneration) return@launch
             // R11 取证：列表说「需要解锁」但点进去能直开，说明「探测看到的身份」与
             // 「WebView 实际状态」不一致。把每条的 级别 / 是否带 Cookie / 耗时 记进事件日志，
             // 下次复现时能直接从日志判断是「Cookie 没读到」还是「插件不认 401 之外的路径」。
@@ -1746,7 +1847,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             if (allDown && !warmRetryDone) {
                 warmRetryDone = true
                 EventLog.event(this@MainActivity, "conn", "all offline on first probe; retry in 2.5s")
-                webHost.postDelayed({ refreshConnections() }, 2_500L)
+                webHost.postDelayed({
+                    if (gen == connectionsGeneration) refreshConnections()
+                }, 2_500L)
             } else if (!allDown) {
                 warmRetryDone = false
             }
@@ -2184,23 +2287,26 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         ) {
             return
         }
-        when (ShareInbox.accept(this, intent)) {
-            ShareInbox.Kind.Image ->
-                // 图片先存着。等用户进 DSH 点「附件」，onShowFileChooser 会把它交出去 ——
-                // 比让他"先存到文件、再在 DSH 里翻出来"少好几步。
-                toast("图片已就绪 —— 回到 DSH 点「附件」就能发出去")
+        lifecycleScope.launch {
+            val kind = withContext(Dispatchers.IO) { ShareInbox.accept(this@MainActivity, intent) }
+            when (kind) {
+                ShareInbox.Kind.Image ->
+                    // 图片先存着。等用户进 DSH 点「附件」，onShowFileChooser 会把它交出去 ——
+                    // 比让他"先存到文件、再在 DSH 里翻出来"少好几步。
+                    toast("图片已就绪 —— 回到 DSH 点「附件」就能发出去")
 
-            ShareInbox.Kind.Text -> {
-                val body = ShareInbox.consumePendingText(this) ?: return
-                // 只有在**看起来就是 DSH 入口地址**时才当成地址连过去。
-                // 判定刻意严：必须带显式端口、且后面不带路径。
-                // 否则分享一个普通链接（GitHub 页面之类）会被误当成地址，
-                // 把用户从当前会话里踢出去 —— 那正是分享内容进来时最不希望发生的事。
-                if (looksLikeEntryAddress(body)) connect(body.trim())
-                else writeToComposer(body)
+                ShareInbox.Kind.Text -> {
+                    val body = ShareInbox.consumePendingText(this@MainActivity) ?: return@launch
+                    // 只有在**看起来就是 DSH 入口地址**时才当成地址连过去。
+                    // 判定刻意严：必须带显式端口、且后面不带路径。
+                    // 否则分享一个普通链接（GitHub 页面之类）会被误当成地址，
+                    // 把用户从当前会话里踢出去 —— 那正是分享内容进来时最不希望发生的事。
+                    if (looksLikeEntryAddress(body)) connect(body.trim())
+                    else writeToComposer(body)
+                }
+
+                null -> Unit
             }
-
-            null -> Unit
         }
     }
 
@@ -2376,6 +2482,7 @@ private fun Shell(
     updateTotal: Long,
     updateError: String?,
     onInstall: () -> Unit,
+    onCancelUpdate: () -> Unit,
     onDownload: (String) -> Unit,
     onOpenPanel: () -> Unit,
     onClosePanel: () -> Unit,
@@ -2566,6 +2673,7 @@ private fun Shell(
                 updateTotal = updateTotal,
                 updateError = updateError,
                 onInstall = onInstall,
+                onCancelUpdate = onCancelUpdate,
                 onDownload = onDownload,
                 currentVersion = BuildConfig.VERSION_NAME,
                 pluginVersion = state.connStatuses[state.entryUrl]?.version,

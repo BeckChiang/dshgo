@@ -92,6 +92,7 @@ class WatchService : Service() {
             })
         }
 
+        val power = getSystemService(android.os.PowerManager::class.java)
         scope.launch {
             var tick = 0
             while (isActive) {
@@ -99,10 +100,17 @@ class WatchService : Service() {
                 // bug 4：登录过隧道但 TUN 不见了 → 自己拉起来（60 s 节流）。
                 runCatching { TsTunnel.autostart(this@WatchService) }
                 runCatching { TsTunnel.ensureTunnel(this@WatchService) }
+                tick++
+                // 息屏时不再每 15s 查通知栏/拉快照：那些查询本身就要跨进程取，
+                // 而锁屏后没人看小组件；把节拍放宽到 60s/120s，亮屏后自然恢复。
+                val interactive = runCatching { power?.isInteractive ?: true }.getOrDefault(true)
                 // 常驻通知可能被「清除全部」或系统清理掉，但服务还活着 —— 补回去。
-                runCatching { reassertForeground() }
-                runCatching { WidgetRefresher.tick(this@WatchService) }
-                if (++tick % 4 == 0) {
+                if (interactive || tick % 4 == 0) {
+                    runCatching { reassertForeground() }
+                    runCatching { WidgetRefresher.tick(this@WatchService) }
+                }
+                val refreshEvery = if (interactive) 4 else 8
+                if (tick % refreshEvery == 0) {
                     runCatching { WidgetRefresher.refresh(this@WatchService) }
                 }
             }

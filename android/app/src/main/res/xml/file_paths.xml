@@ -10,4 +10,6 @@
 -->
 <paths>
     <cache-path name="apk" path="update/" />
+    <external-files-path name="apk_sys" path="update/" />
+    <cache-path name="share" path="share_inbox/" />
 </paths>
