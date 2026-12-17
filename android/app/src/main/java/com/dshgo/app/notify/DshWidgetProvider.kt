@@ -5,6 +5,8 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
 import android.widget.Toast
 import android.content.Intent
@@ -139,8 +141,19 @@ class DshWidgetProvider : AppWidgetProvider() {
         /** 集合视图点击时回传的组件实例号，多实例下各自翻页互不影响。 */
         const val EXTRA_APPWIDGET_ID = "appwidget_id"
 
-        /** 头部最多并排几枚工作区胶囊，多的收进「+N」。3 枚 3×2 宽度刚好。 */
+        /** 头部最多并排几枚工作区胶囊；放不下或超过时收成当前工作区胶囊，点开选择页。 */
         private const val MAX_CHIPS = 3
+
+        /** 头部固定占位（dp）：左右内边距 28 + 鲸鱼 16+7 + 刷新 18+8 + 工作区区域右间距 4。 */
+        private const val HEADER_FIXED_DP = 81f
+
+        /** 拿不到小组件宽度时按典型 3×2 宽度估算。 */
+        private const val FALLBACK_WIDGET_WIDTH_DP = 220f
+
+        /** 与 widget_chip.xml 对齐：文字最多 104dp，左右内边距 18dp，右边距 5dp。 */
+        private const val CHIP_TEXT_MAX_DP = 104f
+        private const val CHIP_PADDING_DP = 18f
+        private const val CHIP_MARGIN_DP = 5f
 
         /** 点右上角刷新：强制拉一次快照，跳过节流。 */
         private const val ACTION_REFRESH = "com.dshgo.app.widget.REFRESH"
@@ -177,27 +190,47 @@ class DshWidgetProvider : AppWidgetProvider() {
             appWidgetId: Int,
         ): RemoteViews = RemoteViews(ctx.packageName, R.layout.widget_dsh).apply {
 
+            // 余额：sources 说拿不到就整块隐藏。一个错的钱数比没有钱数更糟。
+            val balance = state?.balance
+            val balanceSource = state?.sources?.get("balance") ?: "ok"
+            val showBalance = balance != null && balanceSource == "ok"
+            val balanceText = if (showBalance && balance != null) money(balance) else ""
+            // 注意要隐藏真正显示数字的那个 TextView；以前设的是已废弃的 balance_box，余额过期后还会留着旧数字。
+            if (showBalance) {
+                setViewVisibility(R.id.widget_balance_value, View.VISIBLE)
+                setTextViewText(R.id.widget_balance_value, balanceText)
+            } else {
+                setViewVisibility(R.id.widget_balance_value, View.GONE)
+            }
+
             val workspaces = state?.workspaces.orEmpty()
             val workspace = state?.workspace(WidgetStateStore.selectedWorkspaceId(ctx))
+            val currentWorkspace = workspace ?: workspaces.firstOrNull()
+            val chipsWidthDp = workspaces.sumOf { workspaceChipWidthDp(ctx, it.title).toDouble() }.toFloat()
+            val availableDp = workspaceAreaWidthDp(ctx, appWidgetId) -
+                (if (showBalance) balanceWidthDp(ctx, balanceText) else 0f)
 
-            // 工作区切换：一排胶囊，点谁切谁。
-            // 之前只有一个胶囊、点它顺序轮换 —— 工作区一多就变成盲切，用户明确说不要。
+            // 工作区切换：放得下就一个工作区一枚胶囊，点谁切谁；
+            // 工作区变多（或标题太长）装不下时，只留当前工作区胶囊，点它打开完整的选择页。
+            // 这样无论多少个工作区，右侧的刷新与余额都不会被挤出屏幕。
             removeAllViews(R.id.widget_chips)
-            val chips = workspaces.take(MAX_CHIPS)
-            if (chips.isEmpty()) {
+            val showChips = workspaces.isNotEmpty() &&
+                workspaces.size <= MAX_CHIPS &&
+                chipsWidthDp <= availableDp
+            if (workspaces.isEmpty()) {
                 setViewVisibility(R.id.widget_chips, View.GONE)
                 setViewVisibility(R.id.widget_workspace, View.VISIBLE)
-                setTextViewText(R.id.widget_workspace, workspace?.title ?: "DSH")
+                setTextViewText(R.id.widget_workspace, currentWorkspace?.title ?: "DSH")
                 setOnClickPendingIntent(
                     R.id.widget_workspace,
                     appTap(ctx, MainActivity.ACTION_RECENT_SESSION, 1),
                 )
-            } else {
+            } else if (showChips) {
                 setViewVisibility(R.id.widget_chips, View.VISIBLE)
                 setViewVisibility(R.id.widget_workspace, View.GONE)
-                chips.forEachIndexed { index, ws ->
+                workspaces.forEachIndexed { index, ws ->
                     val chip = RemoteViews(ctx.packageName, R.layout.widget_chip)
-                    val selected = ws.id == workspace?.id
+                    val selected = ws.id == currentWorkspace?.id
                     chip.setTextViewText(R.id.widget_chip_text, ws.title)
                     chip.setInt(
                         R.id.widget_chip_text,
@@ -214,33 +247,23 @@ class DshWidgetProvider : AppWidgetProvider() {
                     )
                     addView(R.id.widget_chips, chip)
                 }
-                // 超过 3 个的用「+N」收口，点它顺序轮换（数量少时不会出现）
-                if (workspaces.size > chips.size) {
-                    val more = RemoteViews(ctx.packageName, R.layout.widget_chip)
-                    more.setTextViewText(R.id.widget_chip_text, "+" + (workspaces.size - chips.size))
-                    more.setInt(R.id.widget_chip_text, "setBackgroundResource", R.drawable.widget_chip_plain)
-                    more.setTextColor(R.id.widget_chip_text, ctx.getColor(R.color.wg_chip_text))
-                    more.setOnClickPendingIntent(
-                        R.id.widget_chip_text,
-                        pageTap(ctx, appWidgetId, WidgetStateStore.PAGE_WORKSPACES),
-                    )
-                    addView(R.id.widget_chips, more)
-                }
+            } else {
+                setViewVisibility(R.id.widget_chips, View.VISIBLE)
+                setViewVisibility(R.id.widget_workspace, View.GONE)
+                val picker = RemoteViews(ctx.packageName, R.layout.widget_chip)
+                picker.setTextViewText(R.id.widget_chip_text, "${currentWorkspace?.title ?: "DSH"} ▾")
+                picker.setInt(R.id.widget_chip_text, "setBackgroundResource", R.drawable.widget_pill)
+                picker.setTextColor(R.id.widget_chip_text, ctx.getColor(R.color.wg_pill_text))
+                picker.setOnClickPendingIntent(
+                    R.id.widget_chip_text,
+                    pageTap(ctx, appWidgetId, WidgetStateStore.PAGE_WORKSPACES),
+                )
+                addView(R.id.widget_chips, picker)
             }
             setOnClickPendingIntent(
                 R.id.widget_root,
                 appTap(ctx, MainActivity.ACTION_RECENT_SESSION, 2),
             )
-
-            // 余额：sources 说拿不到就整块隐藏。一个错的钱数比没有钱数更糟。
-            val balance = state?.balance
-            val balanceSource = state?.sources?.get("balance") ?: "ok"
-            if (balance != null && balanceSource == "ok") {
-                setViewVisibility(R.id.widget_balance_box, View.VISIBLE)
-                setTextViewText(R.id.widget_balance_value, money(balance))
-            } else {
-                setViewVisibility(R.id.widget_balance_box, View.GONE)
-            }
 
             setOnClickPendingIntent(R.id.widget_refresh, refreshTap(ctx, 60))
 
@@ -352,6 +375,35 @@ class DshWidgetProvider : AppWidgetProvider() {
         private fun money(balance: WidgetState.Balance): String {
             // 只保留数字：货币符号与「余额」标签都在布局里拿掉了，多一个字符就少一分可读性。
             return String.format(Locale.US, "%.2f", balance.amount)
+        }
+
+        /** 工作区区域扣除余额后真正可用的宽度（dp）。 */
+        private fun workspaceAreaWidthDp(ctx: Context, appWidgetId: Int): Float {
+            val dm = ctx.resources.displayMetrics
+            val options = runCatching {
+                AppWidgetManager.getInstance(ctx).getAppWidgetOptions(appWidgetId)
+            }.getOrNull()
+            val widthPx = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) ?: 0
+            val widthDp = if (widthPx > 0) widthPx / dm.density else FALLBACK_WIDGET_WIDTH_DP
+            return (widthDp - HEADER_FIXED_DP).coerceAtLeast(0f)
+        }
+
+        /** 按 12sp 文字实测并夹到胶囊上限后的宽度（dp）。 */
+        private fun workspaceChipWidthDp(ctx: Context, label: String): Float {
+            val dm = ctx.resources.displayMetrics
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.textSize = 12f * dm.scaledDensity
+            val textDp = (paint.measureText(label) / dm.density).coerceAtMost(CHIP_TEXT_MAX_DP)
+            return textDp + CHIP_PADDING_DP + CHIP_MARGIN_DP + 2f
+        }
+
+        /** 余额为 15sp 粗体；预留 2dp 余量防止字体度量把最后一个字符裁掉。 */
+        private fun balanceWidthDp(ctx: Context, text: String): Float {
+            val dm = ctx.resources.displayMetrics
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.textSize = 15f * dm.scaledDensity
+            paint.typeface = Typeface.DEFAULT_BOLD
+            return paint.measureText(text) / dm.density + 2f
         }
 
         private fun nextWorkspace(ctx: Context): PendingIntent {

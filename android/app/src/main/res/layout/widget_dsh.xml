@@ -34,38 +34,48 @@
             android:contentDescription="@null"
             android:src="@drawable/ic_whale" />
 
-        <!-- 工作区切换条：一个工作区一枚胶囊，点谁切谁 -->
+        <!--
+          工作区区域：占满「鲸鱼与右侧按钮之间」的剩余宽度。
+          宽度必须用 0dp + weight，不能 wrap_content：工作区变多时一排胶囊会无限撑宽，
+          把右侧的刷新和余额顶出屏幕。这里让工作区自己让位，刷新/余额永远是优先项。
+        -->
         <LinearLayout
-            android:id="@+id/widget_chips"
-            android:layout_width="wrap_content"
+            android:id="@+id/widget_ws_area"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_gravity="center_vertical"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
             android:gravity="center_vertical"
-            android:orientation="horizontal" />
+            android:orientation="horizontal">
 
-        <!-- 兜底：一个工作区都不认识时仍显示一个不可点的标题 -->
-        <TextView
-            android:id="@+id/widget_workspace"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:background="@drawable/widget_pill"
-            android:ellipsize="end"
-            android:maxWidth="132dp"
-            android:paddingStart="9dp"
-            android:paddingTop="3dp"
-            android:paddingEnd="9dp"
-            android:paddingBottom="3dp"
-            android:singleLine="true"
-            android:textColor="@color/wg_pill_text"
-            android:textSize="12.5sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
+            <!-- 工作区切换条：放得下时一个工作区一枚胶囊，点谁切谁 -->
+            <LinearLayout
+                android:id="@+id/widget_chips"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_vertical"
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
 
-        <!-- 弹性空隙：RemoteViews 不支持 Space，用空 TextView 顶开 -->
-        <TextView
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
+            <!-- 兜底：一个工作区都不认识时仍显示一个标题 -->
+            <TextView
+                android:id="@+id/widget_workspace"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/widget_pill"
+                android:ellipsize="end"
+                android:maxWidth="132dp"
+                android:paddingStart="9dp"
+                android:paddingTop="3dp"
+                android:paddingEnd="9dp"
+                android:paddingBottom="3dp"
+                android:singleLine="true"
+                android:textColor="@color/wg_pill_text"
+                android:textSize="12.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <!-- 手动刷新：点一下强制拉一次快照 -->
         <ImageView
@@ -88,13 +98,6 @@
             android:textSize="15sp"
             android:textStyle="bold" />
 
-        <!-- 隐藏占位，避免旧布局 id 丢失导致 provider 引用失败 -->
-        <LinearLayout
-            android:id="@+id/widget_balance_box"
-            android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:orientation="horizontal"
-            android:visibility="gone" />
     </LinearLayout>
 
     <!-- 第一页：会话列表。集合视图才能滚动（普通 LinearLayout 塞几行就是几行），
