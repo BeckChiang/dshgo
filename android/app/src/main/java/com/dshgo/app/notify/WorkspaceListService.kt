@@ -32,7 +32,7 @@ class WorkspaceListService : RemoteViewsService() {
     }
 }
 
-/** 工作区行：名字 + 「N 条会话 / 当前选择」；只列真实工作区，由鲸鱼入口打开。 */
+/** 工作区行：名字 + 「N 条会话 / 当前选择」；第一项固定是「最近活动」，其后是真实工作区。 */
 class WorkspaceFactory(
     private val ctx: Context,
     private val appWidgetId: Int,
@@ -55,8 +55,30 @@ class WorkspaceFactory(
             items = emptyList()
             return
         }
-        val selected = WidgetStateStore.currentWorkspaceId(ctx, state)
-        items = state.workspaces.map { ws ->
+        val recentSelected = WidgetStateStore.isRecentActivity(ctx, state)
+        val selected = if (recentSelected) {
+            WidgetStateStore.RECENT_ACTIVITY_ID
+        } else {
+            WidgetStateStore.currentWorkspaceId(ctx, state)
+        }
+        // 「最近活动」：跨工作区最近一小时活跃/正在运行的会话，排在第一个方便随时切回。
+        val active = state.activeAll().orEmpty()
+        val live = SessionWatcher.liveRunningIds()
+        val running = active.count { it.running || live.contains(it.id) }
+        val recentMeta = when {
+            recentSelected && running > 0 ->
+                ctx.getString(R.string.widget_ws_meta_selected_recent_running, active.size, running)
+            recentSelected -> ctx.getString(R.string.widget_ws_meta_selected_recent, active.size)
+            running > 0 -> ctx.getString(R.string.widget_ws_meta_recent_running, active.size, running)
+            else -> ctx.getString(R.string.widget_ws_meta_recent, active.size)
+        }
+        val recentItem = Item(
+            id = WidgetStateStore.RECENT_ACTIVITY_ID,
+            title = ctx.getString(R.string.widget_recent_activity),
+            meta = recentMeta,
+            selected = recentSelected,
+        )
+        items = listOf(recentItem) + state.workspaces.map { ws ->
             val count = ws.sessionCount.coerceAtLeast(ws.sessions.size)
             val meta = if (ws.id == selected) {
                 ctx.getString(R.string.widget_ws_meta_selected, count)

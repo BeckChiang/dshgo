@@ -40,6 +40,8 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
         val alert: Boolean,
         val pinned: Boolean,
         val lastActiveAt: Long = 0L,
+        /** 「最近活动」视图里右侧显示相对时间，而不是上下文占比（活动数据不含占比）。 */
+        val showRelativeTime: Boolean = false,
     )
 
     private var rows: List<Row> = emptyList()
@@ -98,10 +100,13 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
         )
 
         // 没有上下文数据就显示「—」：0% 会被读成「几乎为空」，是错误信息。
-        views.setTextViewText(
-            R.id.widget_row_pct,
-            row.contextPercent?.let { "$it%" } ?: "—",
-        )
+        // 最近活动视图改为显示「刚刚 / N 分钟前」，比「—」更能说明最近一次活动。
+        val trailing = if (row.showRelativeTime) {
+            relativeTimeLabel(System.currentTimeMillis(), row.lastActiveAt)
+        } else {
+            row.contextPercent?.let { "$it%" } ?: "—"
+        }
+        views.setTextViewText(R.id.widget_row_pct, trailing)
 
         // 行内点击：填进一个带 sessionId 的 Intent，由 provider 的模板 PendingIntent 承接。
         // 集合视图里每一行不能自己带 PendingIntent（会被忽略），必须走 fillInIntent。
@@ -124,8 +129,8 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
          *
          * 端点对审批只有尽力而为的字段（`approval` / `pendingApproval` / `approvals`），
      * 拿不到时只按 running 排序，不猜 —— 猜错会比没有橙标更糟。
-     * 列表只跟随鲸鱼旁显示的当前工作区，不再按「最近一小时」过滤：
-     * 用户要看到对应工作区的所有会话；活动汇总由顶部 widget_activity 单独呈现。
+         * 当前选中的是真实工作区时列出它的全部会话（不按最近一小时过滤）；
+         * 选中的是工作区页第一项「最近活动」时，改为跨工作区列出最近一小时活跃/正在运行的会话。
          */
         fun load(ctx: Context): List<Row> {
             val state = WidgetStateStore.load(ctx) ?: return emptyList()
@@ -135,6 +140,9 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
             // 快照 8 秒才来一次，于是出现过「绿点立刻变亮、但行还在原位」的割裂：
             // getViewAt 读实时状态、load() 读快照，两处不一致就会这样。
             val live = SessionWatcher.liveRunningIds()
+            if (WidgetStateStore.isRecentActivity(ctx, state)) {
+                return recentRows(state, live)
+            }
             val selected = WidgetStateStore.currentWorkspaceId(ctx, state)
             val workspace = state.workspace(selected) ?: return emptyList()
             return workspace.sessions
@@ -155,5 +163,75 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
                         .thenByDescending { it.pinned },
                 )
         }
+
+        /**
+         * 「最近活动」列表：跨工作区、最近一小时活跃或正在运行的会话。
+         *
+         * - 标题前加工作区名，避免不同工作区同名会话分不清；
+         * - 运行中优先，其次按最近活动时间倒序；
+         * - 实时事件流里刚开跑、但快照还没赶上的会话也补进来，不用等下一次刷新；
+         * - 右侧显示相对活动时间（见 [relativeTimeLabel]）。
+         */
+        fun recentRows(
+            state: WidgetState,
+            live: Set<String> = emptySet(),
+            now: Long = System.currentTimeMillis(),
+        ): List<Row> {
+            val rows = LinkedHashMap<String, Row>()
+            state.activeAll(now).orEmpty().forEach { active ->
+                val running = active.running || live.contains(active.id)
+                val title = buildString {
+                    if (active.workspaceTitle.isNotBlank()) {
+                        append(active.workspaceTitle.trim())
+                        append(" · ")
+                    }
+                    append(active.title.ifBlank { "未命名会话" })
+                }
+                rows[active.id] = Row(
+                    id = active.id,
+                    title = title,
+                    summary = active.summary,
+                    running = running,
+                    contextPercent = null,
+                    alert = false,
+                    pinned = false,
+                    lastActiveAt = active.lastActiveAt ?: 0L,
+                    showRelativeTime = true,
+                )
+            }
+            // 快照有节流，实时事件流里刚开跑的会话先补一行，下一拍快照会带上完整摘要。
+            state.workspaces.forEach { ws ->
+                ws.sessions.forEach { session ->
+                    if (live.contains(session.id) && !rows.containsKey(session.id)) {
+                        rows[session.id] = Row(
+                            id = session.id,
+                            title = "${ws.title} · ${session.title.ifBlank { "未命名会话" }}",
+                            summary = session.summary,
+                            running = true,
+                            contextPercent = session.contextPercent,
+                            alert = session.pendingApproval,
+                            pinned = session.pinned,
+                            showRelativeTime = true,
+                        )
+                    }
+                }
+            }
+            return rows.values.sortedWith(
+                compareByDescending<Row> { it.running }
+                    .thenByDescending { it.lastActiveAt },
+            )
+        }
+    }
+}
+
+/** 最近活动时间：刚刚 / N 分钟前 / N 小时前 / N 天前；没有时间戳时显示「—」。 */
+internal fun relativeTimeLabel(now: Long, at: Long): String {
+    if (at <= 0L) return "—"
+    val delta = (now - at).coerceAtLeast(0L)
+    return when {
+        delta < 60_000L -> "刚刚"
+        delta < 3_600_000L -> "${delta / 60_000L}分钟前"
+        delta < 86_400_000L -> "${delta / 3_600_000L}小时前"
+        else -> "${delta / 86_400_000L}天前"
     }
 }

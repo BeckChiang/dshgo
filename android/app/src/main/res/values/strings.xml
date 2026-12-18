@@ -41,6 +41,9 @@
     <string name="widget_ws_meta">%1$d 条会话</string>
     <string name="widget_ws_meta_selected_recent">%1$d 条最近会话 · 当前选择</string>
     <string name="widget_ws_meta_recent">%1$d 条最近会话</string>
+    <string name="widget_ws_meta_recent_running">%1$d 条最近会话 · %2$d 个在跑</string>
+    <string name="widget_ws_meta_selected_recent_running">%1$d 条最近会话 · %2$d 个在跑 · 当前选择</string>
+    <string name="widget_recent_activity">最近活动</string>
     <string name="widget_activity_title">活动汇总</string>
     <string name="widget_activity_empty">近1h · 暂无活动会话</string>
     <string name="widget_activity_empty_ws">本工作区近1小时 · 暂无活动会话</string>

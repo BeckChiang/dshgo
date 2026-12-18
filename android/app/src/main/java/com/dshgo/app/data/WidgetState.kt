@@ -104,6 +104,10 @@ data class WidgetState(
     fun workspace(id: String?): Workspace? =
         workspaces.firstOrNull { it.id == id } ?: workspaces.firstOrNull()
 
+    /** 宿主是否提供了可靠的跨工作区活动数据（老宿主没有这个数据源）。 */
+    val hasActiveSource: Boolean
+        get() = sources["activeSessions"].let { it == "ok" || it == "empty" }
+
     /**
      * 某个工作区里最近一小时活动过或正在运行的会话。
      *
@@ -314,6 +318,8 @@ object WidgetStateStore {
     /** 两页的名字：会话列表 / 工作区选择。 */
     const val PAGE_SESSIONS = "sessions"
     const val PAGE_WORKSPACES = "workspaces"
+    /** 工作区页里「最近活动」这一项的伪 id：不是真实工作区，选了它显示跨工作区最近活跃/运行中会话。 */
+    const val RECENT_ACTIVITY_ID = "__recent_activity__"
 
     private fun sp(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -440,6 +446,15 @@ object WidgetStateStore {
     fun setSelectedWorkspaceId(ctx: Context, id: String) {
         sp(ctx).edit().putString(KEY_WORKSPACE, id).commit()
     }
+
+    /**
+     * 当前选中的是不是「最近活动」视图。
+     *
+     * 必须同时满足：用户选了最近活动 + 宿主确实提供 activeSessions 数据源；
+     * 老宿主或数据源失败时自动回落到第一个真实工作区，避免点进去是一片空白。
+     */
+    fun isRecentActivity(ctx: Context, state: WidgetState): Boolean =
+        state.hasActiveSource && selectedWorkspaceId(ctx) == RECENT_ACTIVITY_ID
 
     /**
      * 当前生效的工作区 id：优先用户选中的；未选、被删或旧版本遗留的「活动汇总」

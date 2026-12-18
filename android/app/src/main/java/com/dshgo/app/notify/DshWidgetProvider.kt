@@ -35,8 +35,8 @@ import java.util.Locale
  * ## 交互
  * - 不再给整张卡片绑打开 App：控件只有十几 dp 时手指一偏就落到整卡上，
  *   用户「经常直接打开软件」；现在只有点会话行/工作区行才进入 App；
- * - 头部只保留鲸鱼作为工作区入口：鲸鱼旁显示当前工作区名称，点鲸鱼进工作区列表选择；
- *   刷新按钮是 36dp 触控区；
+ * - 头部只保留鲸鱼作为工作区入口：鲸鱼旁显示当前工作区名称（或「最近活动」），
+ *   点鲸鱼进工作区列表选择；头部做窄一些，刷新/鲸鱼仍是 36dp 触控区；
  * - 审批的「允许/拒绝」已移回通知栏，卡片上不再放按钮。
  */
 class DshWidgetProvider : AppWidgetProvider() {
@@ -82,7 +82,16 @@ class DshWidgetProvider : AppWidgetProvider() {
         // 工作区页点了某一项（唯一的工作区切换入口是鲸鱼 → 工作区页）：
         // 记住选择、翻回会话页、立刻本地重绘全部会话，再拉一次快照。
         if (intent.action == ACTION_PICK_WORKSPACE) {
-            val id = intent.getIntExtra(EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            // 集合视图的 fillInIntent 里组件实例号用的是 WorkspaceListService 的 extra 名，
+            // 这里两个名字都认：之前只读自己的 extra，instance id 始终无效，
+            // 于是选中工作区后没有把页面翻回会话页，只能再点右上角返回。
+            val id = intent.getIntExtra(
+                EXTRA_APPWIDGET_ID,
+                intent.getIntExtra(
+                    WorkspaceListService.EXTRA_APPWIDGET_ID,
+                    AppWidgetManager.INVALID_APPWIDGET_ID,
+                ),
+            )
             val workspaceId = intent.getStringExtra(EXTRA_WORKSPACE_ID)
             if (!workspaceId.isNullOrBlank()) {
                 WidgetStateStore.setSelectedWorkspaceId(ctx, workspaceId)
@@ -192,7 +201,8 @@ class DshWidgetProvider : AppWidgetProvider() {
             }
 
             val workspaces = state?.workspaces.orEmpty()
-            val hasActiveSource = state?.sources?.get("activeSessions").let { it == "ok" || it == "empty" }
+            val hasActiveSource = state?.hasActiveSource == true
+            val recentActivity = state != null && WidgetStateStore.isRecentActivity(ctx, state)
             val currentWorkspace = state?.let { st ->
                 val id = WidgetStateStore.currentWorkspaceId(ctx, st)
                 st.workspaces.firstOrNull { it.id == id }
@@ -203,7 +213,14 @@ class DshWidgetProvider : AppWidgetProvider() {
             // 避免多个小热区互相抢点击，也避免「点胶囊直接切走工作区」的误触。
             // 名称本身只展示、不绑定点击：切工作区必须经过鲸鱼 → 工作区列表。
             setViewVisibility(R.id.widget_workspace, View.VISIBLE)
-            setTextViewText(R.id.widget_workspace, currentWorkspace?.title?.ifBlank { null } ?: "DSH")
+            setTextViewText(
+                R.id.widget_workspace,
+                if (recentActivity) {
+                    ctx.getString(R.string.widget_recent_activity)
+                } else {
+                    currentWorkspace?.title?.ifBlank { null } ?: "DSH"
+                },
+            )
             // ★ 不再给 widget_root 绑定任何点击：以前整卡点哪都打开 App，
             //   误触远多于有意进入；现在只有点会话行/工作区行才进入 App。
             setOnClickPendingIntent(R.id.widget_refresh, refreshTap(ctx, 60))
@@ -380,7 +397,7 @@ class DshWidgetProvider : AppWidgetProvider() {
             }.getOrNull()
             val heightPx = (options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) ?: 0)
             val heightDp = heightPx / density
-            // 头部一行（36dp 触控区）+ 活动汇总行 + 上下内边距 + 底栏，约占 88dp；拿不到尺寸时按 3×2 的典型高度退算。
+            // 头部一行（36dp 触控区）+ 活动汇总行 + 上下内边距 + 底栏，约占 81dp；拿不到尺寸时按 3×2 的典型高度退算。
             val availableDp = (if (heightDp > 0.0) heightDp else 140.0) - HEADER_AND_FOOTER_DP
             val rows = (availableDp / ROW_HEIGHT_DP).toInt().coerceAtLeast(1)
             val remainderDp = (availableDp - rows * ROW_HEIGHT_DP).coerceIn(0.0, 40.0)
@@ -393,8 +410,8 @@ class DshWidgetProvider : AppWidgetProvider() {
         /** 与 `widget_dsh_row.xml` 的根高度保持一致。 */
         private const val ROW_HEIGHT_DP = 46.0
 
-        /** 头部 + 活动汇总行 + 内外边距 + 底栏的估算高度（实测约 81dp，留少量余量）。 */
-        private const val HEADER_AND_FOOTER_DP = 88.0
+        /** 收窄后的头部 + 活动汇总行 + 内外边距 + 底栏的估算高度。 */
+        private const val HEADER_AND_FOOTER_DP = 81.0
 
         /**
          * 翻页广播：带上实例号与目标页，多实例互不干扰。

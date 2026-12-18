@@ -1,5 +1,7 @@
 package com.dshgo.app.data
 
+import com.dshgo.app.notify.SessionFactory
+import com.dshgo.app.notify.relativeTimeLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -72,5 +74,25 @@ class WidgetActivityTest {
         val s = state(mapOf("activeSessions" to "empty"), emptyList())
         assertEquals(emptyList<WidgetState.ActiveSession>(), s.activeAll())
         assertEquals(emptyList<WidgetState.ActiveSession>(), s.activeFor("a"))
+    }
+
+    @Test
+    fun `最近活动列表带工作区前缀并按运行中与最近活跃排序`() {
+        val now = 10_000_000_000L
+        val s = state(
+            mapOf("activeSessions" to "ok"),
+            listOf(
+                session("recent-b", "b", lastActiveAt = now - 60_000L),
+                session("running-a", "a", running = true, lastActiveAt = now - 86_400_000L),
+                session("recent-a", "a", lastActiveAt = now - 10_000L),
+            ),
+        )
+        val rows = SessionFactory.recentRows(s, now = now)
+        assertEquals(listOf("running-a", "recent-a", "recent-b"), rows.map { it.id })
+        assertEquals("空间 a · 会话 running-a", rows.first().title)
+        assertTrue(rows.all { it.showRelativeTime })
+        assertEquals("1分钟前", relativeTimeLabel(now, now - 60_000L))
+        assertEquals("刚刚", relativeTimeLabel(now, now - 5_000L))
+        assertEquals("—", relativeTimeLabel(now, 0L))
     }
 }

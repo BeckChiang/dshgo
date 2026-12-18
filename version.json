@@ -1,6 +1,6 @@
 {
-  "version": "4.5.7-beck",
+  "version": "4.5.8-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "桌面小组件触控区放大到 36dp 并移除整卡点击，不再误开 App；修复切换工作区后要再点一次才刷新（保留 sources、立即重绘并补发列表重建广播）；默认展示跨工作区活动汇总与近 1 小时活跃/最近会话摘要"
+  "notes": "小组件顶部更紧凑；工作区页第一项新增「最近活动」，汇总查看跨工作区最近一小时活跃与正在运行的会话；去除卡片描边，修复左上角边缘亮线；选中工作区后自动返回会话页"
 }
