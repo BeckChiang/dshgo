@@ -1,6 +1,6 @@
 {
-  "version": "4.5.2-beck",
+  "version": "4.5.3-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "按电脑记住左侧栏插件管理的面板固定设置；常驻通知按实际连接通道显示局域网/隧道，两路都不通时统一提示；标题改为「DSH 正在运行（N 个会话）」，正文列出在跑的工作区"
+  "notes": "换网（含后台切回前台发现网络已变）后自动探测已知地址，有可连接设备就自动连接；已知地址全失效时在局域网内用 UDP 广播/TCP 扫描主动发现电脑并自动连接；设备详情里主动要局域网地址改为已知通道询问+局域网主动发现，并绑定物理网卡绕开 VPN"
 }

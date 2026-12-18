@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.LinkProperties
 import android.util.Log
 
 /**
@@ -27,18 +28,37 @@ object NetWatcher {
      * 「刚才在家网络、现在不是」的假结论，于是页面自己重载一次 ——
      * 用户看到的就是「DSH 界面明明已经出来了，却又自己刷新了一次」。
      */
-    private var lastPath: String? = null
+    private var lastFingerprint: String? = null
+    private var appContext: Context? = null
+
+    private const val PREFS = "dshgo_net"
+    private const val KEY_FP = "last_fp"
+
+    private fun save(ctx: Context, fp: String) {
+        runCatching { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_FP, fp).apply() }
+    }
 
     fun attach(context: Context, onSwitch: () -> Unit) {
         if (callback != null) return
         val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         cm = manager
-        lastPath = pathOf(manager)
+        val app = context.applicationContext
+        appContext = app
+        val now = PhysicalNet.fingerprint(app)
+        // 记住上一次看到过的网络：App 在后台时回调已注销，但期间从 Wi-Fi 换到蜂窝、
+        // 或回到另一个 Wi-Fi，重新 attach 时靠持久化的指纹发现「网络已经变了」。
+        val saved = runCatching {
+            app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_FP, null)
+        }.getOrNull()
+        lastFingerprint = saved ?: now
+        save(app, now)
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = handle(manager, onSwitch)
-            override fun onLost(network: Network) = handle(manager, onSwitch)
+            override fun onAvailable(network: Network) = handle(onSwitch)
+            override fun onLost(network: Network) = handle(onSwitch)
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
-                handle(manager, onSwitch)
+                handle(onSwitch)
+            override fun onLinkPropertiesChanged(network: Network, lp: LinkProperties) =
+                handle(onSwitch)
         }
         runCatching {
             manager.registerNetworkCallback(
@@ -49,6 +69,11 @@ object NetWatcher {
             )
             callback = cb
         }.onFailure { Log.w(TAG, "register failed", it) }
+        if (saved != null && saved != now) {
+            Log.i(TAG, "network changed while detached: $saved -> $now")
+            EventLog.event(app, "net", "path changed (background) -> ${if (now.startsWith("lan:")) "lan" else if (now == "none") "none" else "cell"}")
+            runCatching { onSwitch() }
+        }
     }
 
     fun detach() {
@@ -57,47 +82,28 @@ object NetWatcher {
         if (manager != null && cb != null) runCatching { manager.unregisterNetworkCallback(cb) }
         callback = null
         cm = null
-        lastPath = null
-    }
-
-    /** 只有"Wi-Fi ↔ 蜂窝"这种真正的路径变化才值得重连，避免同网段抖动反复刷新。 */
-    private fun handle(manager: ConnectivityManager, onSwitch: () -> Unit) {
-        val now = pathOf(manager)
-        val before = lastPath
-        lastPath = now
-        if (before == null || before == now) return
-        Log.i(TAG, "network path changed: $before -> $now")
-        runCatching { onSwitch() }
+        lastFingerprint = null
+        appContext = null
     }
 
     /**
-     * 当前「物理链路」的粗分类：wifi / cell / other / none。
-     *
-     * 只看非 VPN 网络，并且 Wi-Fi 优先 —— 同一时刻手机可能同时挂着蜂窝与 Wi-Fi，
-     * 只有 wifi 与 cell 之间的切换才值得重连；VPN 的建立/消失一律忽略。
+     * 物理链路指纹真的变了才回调。指纹包含网卡句柄与 IPv4/前缀，所以
+     * 「Wi‑Fi A → Wi‑Fi B」「同一 Wi‑Fi 换网段（重新拿 DHCP）」「Wi‑Fi ↔ 蜂窝」
+     * 都会触发；VPN 建立/消失、信号强度变化、DNS 变化不会。
      */
-    private fun pathOf(manager: ConnectivityManager): String {
-        val networks = runCatching { manager.allNetworks }.getOrNull() ?: return "none"
-        var hasWifi = false
-        var hasCell = false
-        var hasOther = false
-        for (network in networks) {
-            val caps = manager.getNetworkCapabilities(network) ?: continue
-            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue
-            // 我们自己挂的 tun 不算「换了网络」
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
-            when {
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> hasWifi = true
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> hasCell = true
-                else -> hasOther = true
-            }
-        }
-        return when {
-            hasWifi -> "wifi"
-            hasCell -> "cell"
-            hasOther -> "other"
-            else -> "none"
-        }
+    private fun handle(onSwitch: () -> Unit) {
+        val ctx = appContext ?: return
+        val now = PhysicalNet.fingerprint(ctx)
+        val before = lastFingerprint
+        lastFingerprint = now
+        if (before == null || before == now) return
+        save(ctx, now)
+        Log.i(TAG, "network fingerprint changed: $before -> $now")
+        EventLog.event(ctx, "net", "path changed -> ${if (now.startsWith("lan:")) "lan" else if (now == "none") "none" else "cell"}")
+        runCatching { onSwitch() }
     }
+
+    /** 当前有没有可用的物理链路（Wi‑Fi/以太网/蜂窝，不算纯 VPN）。 */
+    fun hasUsableNetwork(context: Context): Boolean =
+        PhysicalNet.fingerprint(context.applicationContext) != "none"
 }

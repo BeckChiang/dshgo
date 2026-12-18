@@ -17,10 +17,16 @@ import com.dshgo.app.data.displayName
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.rememberCoroutineScope
 import com.dshgo.app.data.ConnectionProbe
+import com.dshgo.app.data.AutoRoute
+import com.dshgo.app.data.EventLog
+import com.dshgo.app.data.NetScan
+import com.dshgo.app.data.PhysicalNet
 import com.dshgo.app.data.ConnectionStore
 import com.dshgo.app.data.WidgetDevice
 import com.dshgo.app.notify.WidgetRefresher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.dshgo.app.data.Connection
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material.icons.rounded.Lock
@@ -2683,6 +2689,7 @@ private fun DeviceDialog(
     onUseLan: (Connection) -> Unit,
 ) {
     val first = rows.firstOrNull() ?: return
+    val ctx = LocalContext.current
     var name by remember { mutableStateOf(first.name) }
     // 「获取电脑端局域网地址」：用户要能确认「我们到底有没有去问过电脑」。
     // 以前地址只在后台 reconcile 时静默更新，出问题时完全看不出是没问、还是问到了没用上。
@@ -2810,36 +2817,108 @@ private fun DeviceDialog(
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(
                     onClick = {
-                        val probeUrl = rows.firstOrNull {
-                            statuses[it.url]?.level != ConnectionProbe.Level.Offline
-                        }?.url ?: rows.first().url
+                        val app = ctx.applicationContext
                         lanBusy = true
                         lanOk = false
-                        lanNote = "正在问 ${probeUrl.substringAfter("//").substringBefore("/")} …"
+                        lanFetched = null
+                        lanNote = "正在询问电脑端地址…"
                         scope.launch {
-                            val cookie = runCatching {
-                                android.webkit.CookieManager.getInstance().getCookie(probeUrl)
-                            }.getOrNull()
-                            val st = runCatching { ConnectionProbe.probe(probeUrl, cookie) }.getOrNull()
-                            val lan = st?.lanUrls?.firstOrNull()
-                            lanFetched = lan
-                            if (lan != null) {
-                                // 拿到就当场试一次：能连就直接切到局域网，不用用户自己点。
-                                lanNote = "正在测试 $lan …"
-                                val probe = runCatching { ConnectionProbe.probe(lan, cookie) }.getOrNull()
-                                val ok = probe != null && probe.level == ConnectionProbe.Level.Online
-                                lanBusy = false
-                                lanOk = ok
-                                lanNote = if (ok) "电脑当前局域网地址：$lan（可连接，点下方按钮填入）"
-                                else "电脑当前局域网地址：$lan（暂时连不上，可稍后重试）"
-                            } else {
-                                lanBusy = false
-                                lanNote = when {
-                                    st == null -> "问不到：请求失败"
-                                    st.locked -> "电脑回了「需要解锁」，拿不到地址列表"
-                                    st.lanUrls.isEmpty() -> "电脑在线，但没上报局域网地址"
-                                    else -> "电脑在线，但没有可用的局域网地址"
+                            try {
+                                val cm = android.webkit.CookieManager.getInstance()
+                                val cookieOf: (String) -> String? = { u ->
+                                    runCatching { cm.getCookie(u) }.getOrNull()
                                 }
+                                val lanNet = PhysicalNet.lanNetwork(app)
+                                var knownSt: ConnectionProbe.Status? = null
+                                var lan: String? = null
+                                var source = ""
+                                // ① 有已知通道通着：先直接问它（最快，也支持跨网段/外网）。
+                                val probeUrl = rows.firstOrNull {
+                                    statuses[it.url]?.level != ConnectionProbe.Level.Offline
+                                }?.url
+                                if (probeUrl != null) {
+                                    val st0 = runCatching {
+                                        ConnectionProbe.probe(probeUrl, cookieOf(probeUrl), lanNet)
+                                    }.getOrNull()
+                                    knownSt = st0
+                                    if (st0 != null && st0.lanUrls.isNotEmpty()) {
+                                        lan = st0.lanUrls.firstOrNull()
+                                        source = "已知通道"
+                                    }
+                                }
+                                // ② 已知通道问不到 / 没上报 / 旧地址全失效：在同一局域网里主动要地址
+                                //    —— UDP 广播 + 同网段 TCP 扫描，电脑端 discovery 监听会直接应答当前 LAN 地址。
+                                if (lan == null && lanNet != null) {
+                                    lanNote = "已知地址没问到，正在局域网里主动寻找电脑（UDP 广播 + 同网段扫描）…"
+                                    EventLog.event(app, "discover", "device dialog ask lan address")
+                                    val found = withContext(Dispatchers.IO) { NetScan.discover(app, 6000L) }
+                                    val hit = found.firstOrNull { it.usable } ?: found.firstOrNull()
+                                    if (hit != null) {
+                                        val cand = hit.lanUrls.firstOrNull()
+                                            ?: hit.sourceUrl.takeIf { AutoRoute.isLanUrl(it) }
+                                        if (cand != null) {
+                                            lan = cand
+                                            source = "局域网发现·${hit.via.uppercase()}"
+                                        }
+                                    }
+                                }
+                                lanFetched = lan
+                                if (lan != null) {
+                                    // 拿到就当场试一次（绑物理网卡，绕开 VPN）。
+                                    lanNote = "已问到 $lan（$source），正在测试连通性…"
+                                    val probe = runCatching {
+                                        ConnectionProbe.probe(lan, cookieOf(lan), PhysicalNet.lanNetwork(app))
+                                    }.getOrNull()
+                                    val level = probe?.level
+                                    val ok = level == ConnectionProbe.Level.Online || level == ConnectionProbe.Level.Locked
+                                    lanOk = ok
+                                    val tag = if (source.isNotEmpty()) "（来源：$source）" else ""
+                                    lanNote = when (level) {
+                                        ConnectionProbe.Level.Online ->
+                                            "电脑当前局域网地址：$lan$tag（可连接）"
+                                        ConnectionProbe.Level.Locked ->
+                                            "电脑当前局域网地址：$lan$tag（可连接，需要登录解锁）"
+                                        ConnectionProbe.Level.NoUpstream ->
+                                            "电脑当前局域网地址：$lan$tag（但电脑端 dsh web 没起来）"
+                                        ConnectionProbe.Level.NoProxy ->
+                                            "电脑当前局域网地址：$lan$tag（电脑端代理未就绪）"
+                                        else -> "电脑当前局域网地址：$lan$tag（暂时连不上，可稍后重试）"
+                                    }
+                                    if (ok) {
+                                        // 同一台电脑的解锁凭据通用：搬到新地址的 cookie jar，点「填入」后不用重新登录。
+                                        runCatching {
+                                            val srcUrl = rows.map { it.url }.firstOrNull { u ->
+                                                cm.getCookie(u).orEmpty().split(';')
+                                                    .any { it.trim().startsWith("dshgo-unlock=") }
+                                            }
+                                            if (srcUrl != null) {
+                                                val hit = cm.getCookie(srcUrl).orEmpty().split(';')
+                                                    .map { it.trim() }
+                                                    .firstOrNull { it.startsWith("dshgo-unlock=") }
+                                                if (hit != null) {
+                                                    cm.setCookie(lan, "$hit; path=/; max-age=${30 * 24 * 60 * 60}")
+                                                    cm.flush()
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    lanNote = when {
+                                        knownSt == null && lanNet == null ->
+                                            "问不到：已知地址都连不上，且当前不在局域网（未连 Wi-Fi/以太网），无法主动询问电脑"
+                                        knownSt == null ->
+                                            "没问到：已知地址都连不上，局域网内也没发现正在运行的 Fnh Go 电脑端（请确认手机与电脑在同一 Wi-Fi、电脑端已启动、路由器未开 AP 隔离）"
+                                        knownSt.locked ->
+                                            "电脑回了「需要解锁」，拿不到地址列表；局域网内也没发现电脑端应答"
+                                        knownSt.lanUrls.isEmpty() ->
+                                            "电脑在线，但没上报局域网地址；局域网内也没发现电脑端应答"
+                                        else -> "电脑在线，但没有可用的局域网地址"
+                                    }
+                                }
+                            } catch (t: Throwable) {
+                                lanNote = "获取失败：${t.message ?: "未知错误"}"
+                            } finally {
+                                lanBusy = false
                             }
                         }
                     },

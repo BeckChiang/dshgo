@@ -177,6 +177,100 @@ object ConnectionStore {
      *
      * @return 改动了几条连接
      */
+    /**
+     * 采纳一次「主动发现」（UDP 应答或 TCP 扫描）到的电脑。
+     *
+     * 与 [applyReported] 的区别：后者只更新**已经存在**的同 deviceId 记录；
+     * 这里还要：
+     * - 认领历史遗留的无 deviceId 行（地址与上报的 LAN/Tail/来源地址完全相同）；
+     * - 补齐同一台电脑缺失的另一条通道（扫一次就把 LAN + Tailscale 一起加齐）；
+     * - 从没见过的电脑直接新建一条（发现即可用，不用用户手敲）；
+     * - 返回按当前网络优先挑出的那条连接（Wi‑Fi 优先 LAN，蜂窝优先 Tailscale），
+     *   供自动连接直接探测。
+     */
+    fun adoptDiscovered(
+        ctx: Context,
+        deviceId: String,
+        deviceName: String,
+        lanUrls: List<String>,
+        tailUrls: List<String>,
+        sourceUrl: String = "",
+    ): Connection? {
+        val lan = LanUrls.pick(lanUrls)?.trimEnd('/')
+        val tail = LanUrls.pick(tailUrls)?.trimEnd('/')
+        val source = LanDiscovery.normalizeUrl(sourceUrl)
+        if (lan == null && tail == null && source == null) return null
+        val list = all(ctx).toMutableList()
+        val taken = list.map { Prefs.normalize(it.url) }.toHashSet()
+        var changed = false
+        if (deviceId.isNotBlank()) {
+            // 1) 认领无主历史行：地址精确等于这次上报的任意一条
+            val reportedSet = setOfNotNull(lan, tail, source).toHashSet()
+            for (i in list.indices) {
+                val c = list[i]
+                if (c.deviceId.isNotBlank()) continue
+                if (Prefs.normalize(c.url) !in reportedSet) continue
+                list[i] = c.copy(
+                    deviceId = deviceId,
+                    name = c.name.ifBlank { deviceName },
+                )
+                changed = true
+            }
+            // 2) 原地对齐同设备已有通道（LAN 行更新为新 LAN，Tail 行更新为新 Tail）
+            for (i in list.indices) {
+                val c = list[i]
+                if (c.deviceId != deviceId) continue
+                val isTail = AutoRoute.isTailscaleUrl(c.url)
+                val reported = if (isTail) tail else lan
+                val old = Prefs.normalize(c.url)
+                if (reported == null) {
+                    if (c.name.isBlank() && deviceName.isNotBlank()) {
+                        list[i] = c.copy(name = deviceName)
+                        changed = true
+                    }
+                    continue
+                }
+                if (reported == old) {
+                    if (c.name.isBlank() && deviceName.isNotBlank()) {
+                        list[i] = c.copy(name = deviceName)
+                        changed = true
+                    }
+                    continue
+                }
+                if (reported in taken) continue
+                taken.remove(old)
+                taken.add(reported)
+                list[i] = c.copy(url = reported, name = c.name.ifBlank { deviceName })
+                changed = true
+            }
+            // 3) 补齐缺失的通道：只加这次电脑亲口上报且尚未被占用的地址
+            fun hasChannel(url: String): Boolean =
+                list.any { it.deviceId == deviceId && AutoRoute.isTailscaleUrl(it.url) == AutoRoute.isTailscaleUrl(url) }
+            for (url in listOfNotNull(lan, tail)) {
+                if (url in taken || hasChannel(url)) continue
+                list.add(Connection(id = newId(), name = deviceName, url = url, deviceId = deviceId))
+                taken.add(url)
+                changed = true
+            }
+        } else if (source != null && source !in taken) {
+            // 老版本插件没有 deviceId：至少把它记成一条能连的地址
+            list.add(Connection(id = newId(), name = "", url = source))
+            changed = true
+        }
+        if (changed) persist(ctx, list)
+
+        val fresh = all(ctx)
+        val owned = if (deviceId.isNotBlank()) fresh.filter { it.deviceId == deviceId } else emptyList()
+        val pool = owned.ifEmpty { fresh.filter { source != null && Prefs.normalize(it.url) == source } }
+        if (pool.isEmpty()) return null
+        val onLan = AutoRoute.onWifi(ctx)
+        return pool.firstOrNull { Prefs.normalize(it.url) == (if (onLan) lan else tail) }
+            ?: pool.firstOrNull { onLan && AutoRoute.isLanUrl(it.url) }
+            ?: pool.firstOrNull { source != null && Prefs.normalize(it.url) == source }
+            ?: pool.firstOrNull { it.url == lan || it.url == tail }
+            ?: pool.first()
+    }
+
     fun applyReported(
         ctx: Context,
         deviceId: String,

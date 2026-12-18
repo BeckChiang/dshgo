@@ -5,6 +5,9 @@ import com.dshgo.app.ui.ConnectionsScreen
 import com.dshgo.app.data.ConnectionStore
 import com.dshgo.app.data.AutoRoute
 import com.dshgo.app.data.NetWatcher
+import com.dshgo.app.data.NetScan
+import com.dshgo.app.data.PhysicalNet
+import com.dshgo.app.data.AutoConnect
 import com.dshgo.app.data.ConnectionProbe
 import com.dshgo.app.data.Connection
 import com.dshgo.app.data.PairingPayload
@@ -35,6 +38,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.lifecycleScope
 import com.dshgo.app.data.UpdateCheck
@@ -219,6 +223,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private var updateGeneration = 0
     private var connectionsJob: Job? = null
     private var connectionsGeneration = 0
+    /** 换网后自动检测/自动连接的任务；新的换网或手动切换都会取消旧的。 */
+    private var autoConnectJob: Job? = null
+    private var autoConnectGeneration = 0
 
     /**
      * 自己发请求用的客户端。用于 `shouldInterceptRequest` 里取主文档来改写
@@ -539,80 +546,29 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         // 没有更合适的再原地重连，并且保留滚动位置。
         NetWatcher.attach(this) {
             runOnUiThread {
-                // 停在设备列表时换网：列表里的地址/状态都是上一次探测的快照，
-                // 必须按新网络重探一遍，否则点进去还是旧地址（用户 22:19 报的第三条）。
-                if (ui.screen == Screen.Connections && !ui.connecting) {
-                    refreshConnections()
-                }
-                if (!::webView.isInitialized) return@runOnUiThread
-                val current = webView.url ?: return@runOnUiThread
-                if (!current.startsWith("http")) return@runOnUiThread
-                val target = AutoRoute.pick(this, ConnectionStore.all(this), current)
-                if (target != null && target != current) {
-                    // ★ 换路后要把 entryUrl 一起翻过去：顶部地址/通道标签读的是它，
-                    //   锁页、解锁、SessionWatcher 也都按它走。以前只 loadUrl，
-                    //   于是页面换到外网了，顶上还写着局域网地址。
-                    prefs.setEntryUrl(target)
-                    prefs.rememberUrl(target)
-                    val targetConn = ConnectionStore.all(this).firstOrNull { it.url == target }
-                    if (targetConn != null) ConnectionStore.setActive(this, targetConn.id)
-                    // ★ 同时把 dshReady 打回 false：换路是一次真正的导航，新页面首帧之前
-                    //   屏幕上是空的。不打回 false 就不会出加载遮罩，深色下会看到一片空白
-                    //   （浅色主题里更刺眼：整块白）。遮罩底色是主题背景色，两种模式都对。
-                    ui = ui.copy(
-                        entryUrl = target,
-                        activeConnId = targetConn?.id ?: ui.activeConnId,
-                        dshReady = false,
-                    )
-                    ensureThemeCookie(target)
-                    // 同一台电脑的解锁凭据在两条通道间通用，换路时搬过去
-                    carryUnlockCookie(current, target)
-                    // ★ 换网络后连接池里那些 socket 还绑在旧网络上。不清掉的话，
-                    //   主文档拦截会先尝试复用它们，一直挂到 readTimeout 才失败 ——
-                    //   表现就是「换路了但画面不出来，手动刷新一次才有」。
-                    webView.stopLoading()
-                    httpClient.dispatcher.cancelAll()
-                    httpClient.connectionPool.evictAll()
-                    docClient.dispatcher.cancelAll()
-                    docClient.connectionPool.evictAll()
-                    webView.loadUrl(target, themeHeaders())
-                    armAutoReloadAfterSwitch()
-                    // ★ 换路必须说一声。以前地址悄悄换掉：会话重连、滚动位置丢了，
-                    // 用户只看到页面一抖，以为是网络出问题。
-                    val from = channelOf(current).ifEmpty { "当前" }
-                    val to = channelOf(target).ifEmpty { "另一条通道" }
-                    Toast.makeText(
-                        this@MainActivity,
-                        "网络变了，已从$from 切到$to：${hostOf(target)}",
-                        Toast.LENGTH_SHORT,
-                    ).show()
-                    EventLog.event(this@MainActivity, "route", "switch $from -> $to ${hostOf(target)}")
-                } else {
-                    reloadKeepingPosition()
-                    // ★ 从外网切回 Wi-Fi 时，ConnectivityManager 报上来的「是否在家」会晚一拍：
-                    //   这一刻 AutoRoute.pick 仍然选回外网地址，于是分支落进这里，顶部地址
-                    //   一格不动（用户实测：内网→外网会变，外网→内网不变）。
-                    //   半秒后按当时的网络状态再选一次，仍然选到不同地址就补一次真正的切换。
-                    val token = this
-                    handler.postDelayed({
-                        if (!::webView.isInitialized) return@postDelayed
-                        val now = webView.url ?: return@postDelayed
-                        if (!now.startsWith("http")) return@postDelayed
-                        val again = AutoRoute.pick(token, ConnectionStore.all(token), now)
-                        if (again != null && again != now) {
-                            val conn = ConnectionStore.all(token).firstOrNull { it.url == again }
-                            if (conn != null) {
-                                EventLog.event(token, "route", "late pick -> ${hostOf(again)}")
-                                switchTo(conn)
-                            }
+                // 换网（或回到前台发现网络已变）后不再「盲选旧地址直接 reload」：
+                // 先并发探测所有已知设备，有能连的就自动连；一个能连的都没有时，
+                // 再用 UDP/TCP 主动发现找电脑，拿到新地址后探测并自动连接。
+                if (!NetWatcher.hasUsableNetwork(this)) {
+                    EventLog.event(this, "route", "net changed: offline, skip auto")
+                    if (ui.screen == Screen.Connections && !ui.connecting) {
+                        val down = ui.connections.associate {
+                            it.url to ConnectionProbe.Status(error = "当前没有可用网络")
                         }
-                    }, 700L)
+                        ui = ui.copy(connStatuses = down, probing = false)
+                    }
+                    return@runOnUiThread
                 }
+                setManualRoute(false)
+                runCatching { SessionWatcher.onNetworkAvailable() }
+                scheduleAutoConnect("network")
             }
         }
     }
 
     override fun onStop() {
+        autoConnectJob?.cancel()
+        autoConnectGeneration++
         NetWatcher.detach()
         SessionWatcher.onForegroundChanged(false)
         super.onStop()
@@ -1809,7 +1765,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 runCatching { cm.getCookie(url) }.getOrNull()
             }
             val statuses = try {
-                ConnectionProbe.probeAll(list, cookieOf)
+                ConnectionProbe.probeAll(list, cookieOf, PhysicalNet.lanNetwork(applicationContext))
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -1909,19 +1865,212 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
      * 触发点选在**探测之后**：这正是「检查连接状态」那一刻，用户期待它自愈。
      * 60 秒节流，避免每次刷新都弹系统授权。
      */
-    private fun maybeRebuildTunnel(statuses: Map<String, ConnectionProbe.Status>) {
-        if (!TsTunnel.wantsTunnel(this)) return
-        if (TsTunnel.tunUp()) return
-        val tailDead = statuses.entries.any { (url, st) ->
-            url.contains("100.") && st.level == ConnectionProbe.Level.Offline
+    /**
+     * 换网/回前台后延迟一小会儿再自动检测（等系统把新网络的 route/DNS 落稳）。
+     * 每次调用都会取消上一轮未完成的检测，并用 generation 丢弃过期结果。
+     */
+    private fun scheduleAutoConnect(reason: String, delayMs: Long = 650L) {
+        autoConnectJob?.cancel()
+        autoConnectGeneration++
+        val gen = autoConnectGeneration
+        if (!NetWatcher.hasUsableNetwork(this)) return
+        autoConnectJob = lifecycleScope.launch {
+            delay(delayMs)
+            if (!isActive || gen != autoConnectGeneration) return@launch
+            try {
+                autoConnectNow(reason, gen)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                EventLog.event(this@MainActivity, "route", "auto error: ${t.message}")
+            }
         }
-        if (!tailDead) return
+    }
+
+    /**
+     * 自动连接主流程：
+     * 1. 并发探测所有已知地址（局域网地址绑物理网卡，绕开 VPN）；
+     * 2. 用电脑上报的地址原地修正旧条目；
+     * 3. 有能连（在线或已解锁需登录）的设备就按 AutoConnect.choose 选一条；
+     * 4. 一条能连的都没有且当前在局域网里 → UDP 广播 + 同网段 TCP 扫描主动发现电脑，
+     *    拿到新地址后补探，能连就自动连。
+     */
+    private suspend fun autoConnectNow(reason: String, gen: Int) {
+        val appCtx = applicationContext
+        if (gen != autoConnectGeneration) return
+        if (ui.connecting) {
+            EventLog.event(appCtx, "route", "auto skipped: connecting")
+            return
+        }
+        if (ui.screen == Screen.Setup && ConnectionStore.all(appCtx).isNotEmpty()) {
+            EventLog.event(appCtx, "route", "auto skipped: setup screen")
+            return
+        }
+        val cm = CookieManager.getInstance()
+        val cookieOf: (String) -> String? = { url -> runCatching { cm.getCookie(url) }.getOrNull() }
+        val lanNet = PhysicalNet.lanNetwork(appCtx)
+        val onLan = AutoRoute.onWifi(appCtx)
+        val statuses = LinkedHashMap<String, ConnectionProbe.Status>()
+        val initial = ConnectionStore.all(appCtx)
+        if (initial.isNotEmpty()) {
+            val probed = ConnectionProbe.probeAll(initial, cookieOf, lanNet)
+            if (gen != autoConnectGeneration) return
+            statuses.putAll(probed)
+            statuses.forEach { (url, st) ->
+                EventLog.event(appCtx, "probe", "auto ${hostOf(url)} level=${st.level} ms=${st.ms} id=${st.deviceId.ifEmpty { "-" }}")
+            }
+            // 探通的那条会上报电脑当前的 LAN/Tail 地址：给同设备的旧条目原地纠偏。
+            var moved = 0
+            probed.values.filter { it.level != ConnectionProbe.Level.Offline && it.deviceId.isNotBlank() }.forEach { st ->
+                moved += runCatching {
+                    ConnectionStore.applyReported(appCtx, st.deviceId, st.lanUrls, st.tailUrls)
+                }.getOrDefault(0)
+            }
+            runCatching { ConnectionStore.rememberDeviceIds(appCtx, probed) }
+            if (moved > 0) EventLog.event(appCtx, "conn", "auto address moved x$moved")
+            // 地址被纠偏后可能出现新的候选 URL，再补探一次。
+            val extra = ConnectionStore.all(appCtx).filter { it.url !in statuses }
+            if (extra.isNotEmpty()) {
+                val extraStatuses = ConnectionProbe.probeAll(extra, cookieOf, lanNet)
+                if (gen != autoConnectGeneration) return
+                statuses.putAll(extraStatuses)
+                extraStatuses.forEach { (url, st) ->
+                    EventLog.event(appCtx, "probe", "auto new ${hostOf(url)} level=${st.level} ms=${st.ms}")
+                }
+            }
+        }
+
+        fun buildCandidates(): List<AutoConnect.Candidate> =
+            ConnectionStore.all(appCtx).mapNotNull { c ->
+                val st = statuses[c.url] ?: return@mapNotNull null
+                AutoConnect.Candidate(
+                    id = c.id,
+                    deviceId = c.deviceId.ifBlank { st.deviceId },
+                    url = c.url,
+                    level = st.level,
+                    ms = st.ms,
+                )
+            }
+
+        val activeConn = ConnectionStore.active(appCtx)
+        val before = prefs.entryUrl().ifBlank { activeConn?.url.orEmpty() }
+        val preferredDevice = activeConn?.deviceId?.takeIf { it.isNotBlank() }
+            ?: ConnectionStore.all(appCtx).firstOrNull { Prefs.normalize(it.url) == Prefs.normalize(before) }?.deviceId.orEmpty()
+        var candidates = buildCandidates()
+        var choice = AutoConnect.choose(candidates, preferredDevice, before, onLan)
+
+        // 已知地址里一个能连的都没有 → 主动发现（只在局域网里才做）。
+        if (choice == null && lanNet != null) {
+            val discovered = try {
+                withContext(Dispatchers.IO) { NetScan.discover(appCtx, 6000L) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                EventLog.event(appCtx, "discover", "error: ${t.message}")
+                emptyList()
+            }
+            if (gen != autoConnectGeneration) return
+            if (discovered.isNotEmpty()) {
+                EventLog.event(appCtx, "discover", "found ${discovered.size} via ${discovered.first().via}")
+                val urls = discovered.flatMap { it.candidateUrls }.distinct()
+                val dConns = urls.map { url -> Connection(id = url, name = "", url = url) }
+                if (dConns.isNotEmpty()) {
+                    val dStatuses = ConnectionProbe.probeAll(dConns, cookieOf, lanNet)
+                    if (gen != autoConnectGeneration) return
+                    statuses.putAll(dStatuses)
+                    dStatuses.forEach { (url, st) ->
+                        EventLog.event(appCtx, "probe", "auto found ${hostOf(url)} level=${st.level} ms=${st.ms}")
+                    }
+                    // 发现的可能是从没配对过的新电脑：先按电脑自报的 deviceId 纠偏已有条目，
+                    // 仍没有对应条目就新建一条。否则 buildCandidates 只遍历已保存连接，
+                    // 新设备永远不会被选中自动连接。
+                    runCatching {
+                        val now = System.currentTimeMillis()
+                        dStatuses.forEach { (url, st) ->
+                            if (st.level == ConnectionProbe.Level.Offline || st.deviceId.isBlank()) return@forEach
+                            ConnectionStore.applyReported(appCtx, st.deviceId, st.lanUrls, st.tailUrls)
+                            val known = ConnectionStore.all(appCtx).any { it.deviceId == st.deviceId }
+                            if (!known) {
+                                ConnectionStore.upsert(
+                                    appCtx,
+                                    Connection(id = "", name = "", url = Prefs.normalize(url), deviceId = st.deviceId, lastUsedAt = now),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (gen != autoConnectGeneration) return
+
+        // 把最新列表和状态回填给设备列表界面（如果有）。
+        val latestList = ConnectionStore.all(appCtx)
+        val latestStatuses = latestList.mapNotNull { c -> statuses[c.url]?.let { c.url to it } }.toMap()
+        if (ui.screen == Screen.Connections && !ui.connecting) {
+            ui = ui.copy(
+                connections = latestList,
+                connStatuses = latestStatuses,
+                activeConnId = ConnectionStore.activeId(appCtx),
+                probing = false,
+            )
+        }
+
+        val rebuilt = maybeRebuildTunnel(statuses)
+        if (choice == null) {
+            EventLog.event(appCtx, "route", "auto none reachable reason=$reason onLan=$onLan rebuilt=$rebuilt")
+            if (rebuilt) {
+                // 隧道刚拉起，给它几秒握手时间后再自动检测一轮。
+                handler.postDelayed({
+                    if (gen == autoConnectGeneration && !isFinishing) scheduleAutoConnect("tunnel-rebuild", 0L)
+                }, 3500L)
+            }
+            return
+        }
+
+        if (gen != autoConnectGeneration || ui.connecting) return
+        if (ui.screen == Screen.Setup && ConnectionStore.all(appCtx).isNotEmpty()) return
+        val conn = latestList.firstOrNull { it.id == choice.id || Prefs.normalize(it.url) == Prefs.normalize(choice.url) }
+            ?: Connection(id = choice.id, name = "", url = choice.url, deviceId = choice.deviceId)
+        val target = Prefs.normalize(choice.url)
+        if (target.isEmpty()) return
+        EventLog.event(appCtx, "route", "auto connect reason=$reason ${hostOf(target)} level=${choice.level} same=${target == before}")
+        ConnectionStore.markUsed(appCtx, conn.id)
+        ui = ui.copy(activeConnId = conn.id)
+        if (target == before) {
+            ConnectionStore.setActive(appCtx, conn.id)
+            if (::webView.isInitialized && ui.screen == Screen.Dsh && ui.dshReady) {
+                reloadKeepingPosition()
+            } else {
+                connect(target)
+            }
+        } else {
+            if (::webView.isInitialized) {
+                webView.stopLoading()
+                httpClient.dispatcher.cancelAll()
+                httpClient.connectionPool.evictAll()
+                docClient.dispatcher.cancelAll()
+                docClient.connectionPool.evictAll()
+            }
+            carryUnlockCookie(before, target)
+            // 先不写 prefs.entryUrl：connect() 依据「entryUrl 是否变化」决定要不要走完整握手。
+            connect(target)
+        }
+    }
+
+    private fun maybeRebuildTunnel(statuses: Map<String, ConnectionProbe.Status>): Boolean {
+        if (!TsTunnel.wantsTunnel(this)) return false
+        if (TsTunnel.tunUp()) return false
+        val tailDead = statuses.entries.any { (url, st) ->
+            AutoRoute.isTailscaleUrl(url) && st.level == ConnectionProbe.Level.Offline
+        }
+        if (!tailDead) return false
         val now = System.currentTimeMillis()
-        if (now - lastTunnelRebuildTry < 60_000L) return
+        if (now - lastTunnelRebuildTry < 60_000L) return false
         lastTunnelRebuildTry = now
         EventLog.event(this, "route", "tail dead; auto rebuild tunnel")
-        runCatching { TsTunnel.start(this) }
+        return runCatching { TsTunnel.start(this); true }
             .onFailure { EventLog.event(this, "route", "auto rebuild failed: ${it.message}") }
+            .getOrDefault(false)
     }
 
     /**
@@ -1931,6 +2080,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
      * （事件流会把地址闭包捕获，不重开就一直连着旧的那台）。
      */
     private fun switchTo(conn: Connection) {
+        // 手动选择优先：取消进行中的自动检测/连接，别让它在用户点选后又把页面切走。
+        autoConnectJob?.cancel()
+        autoConnectGeneration++
         // 手动选择优先：记下来，后台探测别再把地址改回去。
         setManualRoute(true)
         // ★ 点下去的那一刻按「当前网络」重新挑通道：列表里的行按上一次探测渲染，

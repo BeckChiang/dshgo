@@ -1,159 +1,226 @@
 package com.dshgo.app.data
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import android.net.Network
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
-import java.net.Inet4Address
 import java.util.concurrent.TimeUnit
 
 /**
- * 网段自动发现：电脑换了 IP 时，自己把它找回来。
+ * 局域网自动发现：电脑换了 IP / 路由器换了网段 / 刚从蜂窝切回一个陌生 Wi‑Fi 时，
+ * 不靠用户记得地址，自己把同一网段里的 dshgo 电脑找出来。
  *
- * ## 为什么需要它
+ * ## 两条路，先轻后重
  *
- * 连接列表里存的局域网地址是「上次连上时那个」。路由器重启、DHCP 续租、
- * 换到另一台路由器之后这个地址就废了：手机会一直超时，而地址簿里没有任何
- * 一条能连 —— 用户能做的只有手敲一遍新 IP。
+ * 1. **UDP 主动询问（首选）**：向 UDP 3081 广播 `discover`，新版电脑插件立即回
+ *    `discover-reply`（设备身份 + 当前 LAN/Tail 地址 + TCP 端口）。几十毫秒就有结果，
+ *    不扫网、不吵醒整个网段。见 [LanDiscovery]。
+ * 2. **TCP /24 兜底**：电脑端还是旧版插件（没有 UDP 应答器）时，逐 IP 探
+ *    `http://<ip>:3081/__dshgo__/info`，认 `name == "dshgo"`。并发 32、单探 500ms、
+ *    总预算 6s；局域网里 ARP 都通时一轮通常 1 秒内扫完。
  *
- * ## 只在「全都连不上」时才扫
+ * ## 绑定物理网卡
  *
- * 正常路径（隧道通、或局域网地址还有效）永远不该触发它：扫一个 /24 是
- * 254 个 TCP 连接，再便宜也不该白做。调用点只在 `WidgetRefresher`
- * 判定「所有候选连接都失败」之后，且内部还有 60 s 节流。
+ * 扫描 socket 与请求客户端都绑在非 VPN 的 Wi‑Fi/以太网网卡上（[PhysicalNet]），
+ * 否则内嵌 Tailscale 会把 192.168.x.x 全塞进 tun，局域网发现永远为空。
+ * 蜂窝下不做局域网发现（运营商内网与电脑无关）。
  *
- * ## 边界
+ * ## 发现即入账
  *
- * - 只在 **Wi-Fi** 上扫：蜂窝网段扫出来的是运营商内网，和电脑的局域网无关。
- * - 单探 350 ms、并发 8、总预算 3 s —— 最坏 3 秒就把结论交出去，
- *   绝不会让小组件刷新卡在「检查中」。
- * - 命中条件是 `/__dshgo__/info` 回 `name == "dshgo"`，而不是「端口开着」：
- *   3081 上跑别的东西很常见，认错机器比找不到更糟。
+ * 每个命中都交给 [ConnectionStore.adoptDiscovered]：已有设备就地改地址并补齐通道，
+ * 新设备直接新建成连接。调用方拿到 Found 列表后只需挑一条探测并自动连接。
  */
 object NetScan {
 
     private const val PORT = 3081
 
-    /** 单个 IP 的探测上限。局域网内 ARP 都通的话 350 ms 足够。 */
-    private const val TIMEOUT_MS = 350L
+    /** 单个 IP 的探测上限（旧插件 /info 可能还要查一次版本，给足 500ms）。 */
+    private const val TIMEOUT_MS = 500L
 
-    /** 并发数：家用路由器同时接 8 条没必要更多，再多也是排队。 */
-    private const val CONCURRENCY = 8
+    /** 并发数。 */
+    private const val CONCURRENCY = 32
 
-    /** 整轮扫描的时间预算。超了就放弃，等下一轮（60 s 后）。 */
-    private const val BUDGET_MS = 3_000L
+    /** TCP 扫网的总预算。 */
+    private const val BUDGET_MS = 6_000L
 
-    /** 两次扫描的最小间隔。 */
+    /** UDP 主动询问的等待上限。 */
+    private const val UDP_TIMEOUT_MS = 1_500L
+
+    /** 后台（小组件）自动扫描的最小间隔；App 内换网自动连接不受此限。 */
     private const val MIN_INTERVAL_MS = 60_000L
 
     private const val PREF = "dshgo_netscan"
     private const val KEY_LAST = "last_scan"
+    private const val KEY_SIG = "last_sig"
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .connectTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .callTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             // 254 个必失败连接不值得重试
             .retryOnConnectionFailure(false)
             .build()
     }
 
+    /** 串行化并发调用：小组件刷新与前台自动连接同时触发时只扫一轮。 */
+    private val scanMutex = Mutex()
+
+    @Volatile private var lastSignature: String = ""
+    @Volatile private var lastFinishedAt: Long = 0L
+    @Volatile private var lastResults: List<LanDiscovery.Found> = emptyList()
+
     /**
-     * 满足条件就扫一轮，命中后把地址上报给 [ConnectionStore]。
-     *
-     * 调用方只需在「所有候选都连不上」时调一次，节流在这里做。
+     * 小组件失败后的兜底发现：仅当网络指纹变了（换 Wi‑Fi/换网段）或距上次扫描超过 60s 才真的扫。
      */
-    suspend fun scanIfDue(ctx: Context) {
+    suspend fun scanIfDue(ctx: Context): List<LanDiscovery.Found> {
         val app = ctx.applicationContext
-        if (!onWifi(app)) return
-        val sp = app.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val sig = PhysicalNet.fingerprint(app)
+        if (!sig.startsWith("lan:")) return emptyList()
         val now = System.currentTimeMillis()
-        if (now - sp.getLong(KEY_LAST, 0L) < MIN_INTERVAL_MS) return
-        sp.edit().putLong(KEY_LAST, now).apply()
-
-        val prefix = localPrefix(app) ?: return
-        val hit = probe(prefix, now + BUDGET_MS) ?: return
-        adopt(app, hit.first, hit.second)
+        if (sig == lastSignature && now - lastFinishedAt < MIN_INTERVAL_MS) return emptyList()
+        val sp = app.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        if (sp.getString(KEY_SIG, "") == sig && now - sp.getLong(KEY_LAST, 0L) < MIN_INTERVAL_MS) {
+            return emptyList()
+        }
+        return scanMutex.withLock {
+            val now2 = System.currentTimeMillis()
+            if (sig == lastSignature && now2 - lastFinishedAt < 2_000L) return@withLock lastResults
+            val results = runScan(app, BUDGET_MS)
+            lastSignature = sig
+            lastFinishedAt = System.currentTimeMillis()
+            lastResults = results
+            sp.edit().putLong(KEY_LAST, now2).putString(KEY_SIG, sig).commit()
+            results
+        }
     }
 
-    private fun onWifi(ctx: Context): Boolean = runCatching {
-        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
-        val n = cm.activeNetwork ?: return false
-        val caps = cm.getNetworkCapabilities(n) ?: return false
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-    }.getOrDefault(false)
+    /**
+     * 立即做一轮发现（UDP 优先，无应答再 TCP 扫 /24）。供换网后的自动连接 / 主动发现调用，
+     * 不受 60s 节流；命中结果已经写入 [ConnectionStore]。
+     */
+    suspend fun discover(ctx: Context, budgetMs: Long = BUDGET_MS): List<LanDiscovery.Found> {
+        val app = ctx.applicationContext
+        if (PhysicalNet.fingerprint(app) == "none") return emptyList()
+        if (!PhysicalNet.fingerprint(app).startsWith("lan:")) return emptyList()
+        return scanMutex.withLock { runScan(app, budgetMs) }
+    }
 
-    /** 本机 Wi-Fi 的 IPv4 /24 前缀，如 `192.168.31`。 */
-    private fun localPrefix(ctx: Context): String? = runCatching {
-        val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return null
-        val n = cm.activeNetwork ?: return null
-        val lp = cm.getLinkProperties(n) ?: return null
-        lp.linkAddresses.asSequence()
-            .map { it.address }
-            .filterIsInstance<Inet4Address>()
-            .firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
-            ?.let { a ->
-                val b = a.address
-                "${b[0].toInt() and 0xff}.${b[1].toInt() and 0xff}.${b[2].toInt() and 0xff}"
+    private suspend fun runScan(app: Context, budgetMs: Long): List<LanDiscovery.Found> {
+        if (budgetMs <= 0) return emptyList()
+        val started = System.currentTimeMillis()
+        // 1) UDP 主动询问：电脑端插件听见就回，不扫网。
+        val udp = runCatching { LanDiscovery.ask(app, minOf(UDP_TIMEOUT_MS, budgetMs)) }
+            .getOrDefault(emptyList())
+        val udpFound = udp.mapNotNull { reply ->
+            val adopted = runCatching {
+                ConnectionStore.adoptDiscovered(
+                    app,
+                    reply.deviceId,
+                    reply.deviceName,
+                    reply.lanUrls,
+                    reply.tailUrls,
+                    reply.sourceUrl,
+                )
+            }.getOrNull()
+            EventLog.event(
+                app,
+                "discover",
+                "udp adopt ${reply.sourceUrl} device=${reply.deviceId.ifEmpty { "-" }} conn=${adopted?.id ?: "-"} usable=${reply.usable}",
+            )
+            reply
+        }
+        if (udpFound.isNotEmpty()) return udpFound
+
+        // 2) TCP 兜底：旧版插件没有 UDP 应答器。
+        val remaining = budgetMs - (System.currentTimeMillis() - started)
+        if (remaining <= 100) return emptyList()
+        return tcpSweep(app, started + remaining)
+    }
+
+    private suspend fun tcpSweep(app: Context, deadline: Long): List<LanDiscovery.Found> = coroutineScope {
+        val ifaces = PhysicalNet.lanNetworks(app)
+        // base -> 物理网络（同一 IP 只扫一次）
+        val targets = LinkedHashMap<String, Network>()
+        for (iface in ifaces) {
+            for ((addr, prefixLen) in iface.ipv4) {
+                val b = addr.address
+                val prefix = "${b[0].toInt() and 0xff}.${b[1].toInt() and 0xff}.${b[2].toInt() and 0xff}"
+                val own = b[3].toInt() and 0xff
+                for (last in 1..254) {
+                    if (last == own) continue
+                    val base = "http://$prefix.$last:$PORT"
+                    if (base !in targets) targets[base] = iface.network
+                }
             }
-    }.getOrNull()
-
-    private suspend fun probe(
-        prefix: String,
-        deadline: Long,
-    ): Pair<String, JSONObject>? = coroutineScope {
-        var found: Pair<String, JSONObject>? = null
-        var host = 1
-        while (host <= 254 && found == null && System.currentTimeMillis() < deadline) {
-            val batch = (host until minOf(host + CONCURRENCY, 255)).toList()
-            host += CONCURRENCY
-            val results = batch
-                .map { last -> async(Dispatchers.IO) { fetch("http://$prefix.$last:$PORT") } }
-                .awaitAll()
-            found = results.firstOrNull { it != null }
         }
-        found
+        if (targets.isEmpty()) return@coroutineScope emptyList()
+        val clients = HashMap<Network, OkHttpClient>()
+        fun clientFor(network: Network): OkHttpClient = synchronized(clients) {
+            clients.getOrPut(network) { PhysicalNet.boundClient(client, network) }
+        }
+        val sem = Semaphore(CONCURRENCY)
+        val found = targets.entries.map { (base, network) ->
+            async(Dispatchers.IO) {
+                if (System.currentTimeMillis() >= deadline) return@async null
+                sem.withPermit {
+                    if (System.currentTimeMillis() >= deadline) return@withPermit null
+                    probeOne(app, base, clientFor(network))
+                }
+            }
+        }.awaitAll().filterNotNull()
+        // 多网卡可能扫到同一台，按设备/来源去重
+        found.distinctBy { it.key }
     }
 
-    /** 探一台机器：真的是 dshgo 才返回（`name` 字段是身份判据）。 */
-    private fun fetch(base: String): Pair<String, JSONObject>? = runCatching {
-        val req = Request.Builder()
-            .url("$base/__dshgo__/info")
-            .header("accept", "application/json")
-            .build()
-        client.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) return null
-            val body = res.body?.string() ?: return null
-            val json = JSONObject(body)
-            if (json.optString("name") != "dshgo") return null
-            base to json
-        }
-    }.getOrNull()
-
-    /** 找到就用它把连接列表对齐 —— 和小组件刷新走的是同一条对账逻辑。 */
-    private fun adopt(ctx: Context, base: String, json: JSONObject) {
-        val id = json.optString("deviceId")
-        if (id.isBlank()) return
+    /** 探一台机器并立刻入账；真的是 dshgo 才返回。 */
+    private fun probeOne(app: Context, base: String, http: OkHttpClient): LanDiscovery.Found? {
+        val json = runCatching {
+            val req = Request.Builder().url("$base/__dshgo__/info")
+                .header("accept", "application/json").build()
+            http.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) return@use null
+                val body = res.body?.string() ?: return@use null
+                val o = JSONObject(body)
+                if (o.optString("name") != "dshgo") null else o
+            }
+        }.getOrNull() ?: return null
         val addrs = json.optJSONObject("addrs")
         fun list(key: String): List<String> {
             val arr = addrs?.optJSONArray(key) ?: return emptyList()
-            return (0 until arr.length()).mapNotNull { i ->
-                arr.optString(i).takeIf { it.isNotBlank() }
-            }
+            return (0 until arr.length()).mapNotNull { i -> LanDiscovery.normalizeUrl(arr.optString(i)) }
         }
-        val changed = runCatching {
-            ConnectionStore.applyReported(ctx, id, list("lan"), list("tail"))
-        }.getOrDefault(0)
-        EventLog.event(
-            ctx,
-            "netscan",
-            "found $base device=$id changed=$changed",
+        val id = if (json.isNull("deviceId")) "" else json.optString("deviceId")
+        val name = if (json.isNull("deviceName")) "" else json.optString("deviceName")
+        val reply = LanDiscovery.Found(
+            deviceId = id,
+            deviceName = name,
+            lanUrls = list("lan"),
+            tailUrls = list("tail"),
+            sourceUrl = base,
+            listening = json.optBoolean("listening", true),
+            upstreamReachable = json.optBoolean("upstreamReachable", true),
+            via = "tcp",
         )
+        // TCP 命中也立刻入账：不等返回后再统一处理，自动连接拿到 Found 时连接簿已对齐。
+        val adopted = runCatching {
+            ConnectionStore.adoptDiscovered(app, id, name, reply.lanUrls, reply.tailUrls, base)
+        }.getOrNull()
+        EventLog.event(
+            app,
+            "discover",
+            "tcp found $base device=${id.ifEmpty { "-" }} conn=${adopted?.id ?: "-"} usable=${reply.usable}",
+        )
+        return reply
     }
 }

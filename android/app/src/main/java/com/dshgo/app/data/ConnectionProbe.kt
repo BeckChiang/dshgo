@@ -1,5 +1,6 @@
 package com.dshgo.app.data
 
+import android.net.Network
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -107,14 +108,20 @@ object ConnectionProbe {
         connections: List<Connection>,
         /** 这条地址在 WebView 里已有的 Cookie（主要是 30 天有效的解锁凭据）。 */
         cookieFor: (String) -> String? = { null },
+        /**
+         * 物理 Wi‑Fi/以太网网卡：探局域网地址时把 socket 钉在它上面，绕开内嵌 Tailscale
+         * 的全量 VPN 接管（否则 192.168.x.x 的 SYN 会被塞进 tun 超时）。
+         * Tailscale 地址（100.x）仍走默认网络（隧道）。null 表示不绑定。
+         */
+        lanNetwork: Network? = null,
     ): Map<String, Status> =
         withContext(Dispatchers.IO) {
-            connections.map { c -> async { c.url to probe(c.url, cookieFor(c.url)) } }
+            connections.map { c -> async { c.url to probe(c.url, cookieFor(c.url), lanNetwork) } }
                 .awaitAll()
                 .toMap()
         }
 
-    suspend fun probe(url: String, cookie: String? = null): Status = withContext(Dispatchers.IO) {
+    suspend fun probe(url: String, cookie: String? = null, lanNetwork: Network? = null): Status = withContext(Dispatchers.IO) {
         val base = url.trimEnd('/')
         val started = System.currentTimeMillis()
 
@@ -125,8 +132,8 @@ object ConnectionProbe {
             // 带上解锁 Cookie 再探：手机里已经有 30 天的解锁凭据时，
             // /info 会正常返回 200 —— 列表就不该再写「需要密码登录」。
             // 以前这里裸探，于是「点进去直接能开」与「列表说要密码」长期自相矛盾。
-            val infoDeferred = async { runCatching { getJson("$base/__dshgo__/info", cookie) } }
-            val authDeferred = async { runCatching { getJson("$base/__dshgo__/auth/status") } }
+            val infoDeferred = async { runCatching { getJson("$base/__dshgo__/info", cookie, lanNetwork) } }
+            val authDeferred = async { runCatching { getJson("$base/__dshgo__/auth/status", null, lanNetwork) } }
 
             val info = infoDeferred.await().getOrElse { t ->
                 // 开了访问密码时，非导航请求一律 401 —— 那是「这台电脑在线，只是要密码」，
@@ -194,12 +201,16 @@ object ConnectionProbe {
     /** 非 2xx 的响应。带上状态码与已解析的 body —— 401 里也有东西要看。 */
     private class HttpError(val code: Int, val json: JSONObject?) : Exception("HTTP $code")
 
-    private fun getJson(url: String, cookie: String? = null): JSONObject {
+    private fun getJson(url: String, cookie: String? = null, lanNetwork: Network? = null): JSONObject {
         val parsed = url.toHttpUrlOrNull() ?: error("地址格式不对")
         val builder = Request.Builder().url(parsed).header("Accept", "application/json")
         if (!cookie.isNullOrBlank()) builder.header("Cookie", cookie)
         val req = builder.build()
-        client.newCall(req).execute().use { resp ->
+        // 只给真正的局域网目标绑物理网卡；100.x 的 Tailscale 地址必须继续走默认隧道。
+        val http = if (lanNetwork != null && AutoRoute.isLanUrl(url)) {
+            PhysicalNet.boundClient(client, lanNetwork)
+        } else client
+        http.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             val json = runCatching { JSONObject(text) }.getOrNull()
             // 失败也要把 body 带出去：401 时设备身份就在里面
