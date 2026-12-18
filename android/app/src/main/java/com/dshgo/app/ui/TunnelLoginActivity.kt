@@ -61,6 +61,15 @@ class TunnelLoginActivity : ComponentActivity() {
         // 无论同意与否都回写一条事件，便于事后判断「崩在授权前还是授权后」
         EventLog.event(this, "vpn.consent", "result=${result.resultCode}")
         if (result.resultCode == RESULT_OK) {
+            if (TsTunnel.otherVpnActive(this)) {
+                EventLog.event(this, "tunnel.start", "blocked-other-vpn")
+                Toast.makeText(
+                    this,
+                    "检测到其它 VPN（如 Clash）正在运行，请先停用它再启用隧道",
+                    Toast.LENGTH_LONG,
+                ).show()
+                return@registerForActivityResult
+            }
             TsTunnel.start(this)
             Toast.makeText(this, "隧道已启动", Toast.LENGTH_SHORT).show()
         } else {
@@ -88,6 +97,15 @@ class TunnelLoginActivity : ComponentActivity() {
 
     private fun startTunnel() {
         EventLog.event(this, "tunnel.start", "user")
+        if (TsTunnel.otherVpnActive(this)) {
+            EventLog.event(this, "tunnel.start", "blocked-other-vpn")
+            Toast.makeText(
+                this,
+                "检测到其它 VPN（如 Clash）正在运行，请先停用它再启用隧道",
+                Toast.LENGTH_LONG,
+            ).show()
+            return
+        }
         // ★ 关键：先要授权再启动服务。没授权直接 startForegroundService，
         // 引擎起来后 establish 会返回 null，部分 ROM 上表现为闪退。
         val prepare = TsTunnel.needsConsent(this)
@@ -141,6 +159,8 @@ private fun TunnelScreen(
     var loginUrl by remember { mutableStateOf("") }
     // 隧道是否真的存在。和引擎状态分开：两者会各自死掉（见 TsTunnel.tunUp）
     var tunUp by remember { mutableStateOf(false) }
+    var otherVpn by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -152,6 +172,8 @@ private fun TunnelScreen(
                 runCatching { TsTunnel.ensureTunnel(ctx) }
             }
             tunUp = TsTunnel.tunUp()
+            otherVpn = TsTunnel.otherVpnActive(ctx)
+            statusText = TsTunnel.statusText(ctx)
             delay(1200)
         }
     }
@@ -194,6 +216,14 @@ private fun TunnelScreen(
                         if (tunUp) "隧道：已建立" else "隧道：未建立",
                         fontSize = 13.sp,
                     )
+                    if (!tunUp) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            statusText,
+                            fontSize = 12.sp,
+                            color = if (otherVpn) DshColor.Danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     val tsError = TsTunnel.lastError(ctx)
                     if (!tunUp && tsError.isNotBlank()) {
                         Spacer(Modifier.height(4.dp))

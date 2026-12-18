@@ -3,12 +3,13 @@ package com.dshgo.app.tunnel
 import android.content.Context
 import com.dsh.remote.Prefs
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.dsh.remote.TailscaleVpnService
 import com.dsh.remote.Tunnel
-import java.net.NetworkInterface
 
 /**
  * 内嵌 Tailscale 的薄封装。
@@ -78,19 +79,38 @@ object TsTunnel {
     fun isRunning(ctx: Context): Boolean = state(ctx) == "Running"
 
     /**
-     * 真的有一条 TUN 接口在跑。
+     * 本应用自己的隧道是否真的建立（我们的 VpnService 拿到了 TUN fd）。
      *
-     * ★ 这个和 [state] 必须分开看：后端可以一直 Running，而 VpnService 早就没了
-     * （切换网络、省电、系统回收都会把它干掉）。只看后端就会在「隧道根本不存在的
-     * 时候」显示「已连接」，用户拿着手机一个地址也连不上。
+     * ★ 不能扫系统里有没有 `tun*` 接口：Clash 等其它 VPN 也有 `tun0`，那样会把
+     * 别人的 VPN 当成自己的「已建立」，导致界面显示已连接、按钮状态卡死（beck.67）。
+     * 也不能只看后端 [state]：后端可以一直 Running，而我们的 VpnService 早就没了
+     * （切换网络、省电、系统回收都会把它干掉）。
      */
     fun tunUp(): Boolean = try {
-        NetworkInterface.getNetworkInterfaces()?.toList()?.any { nic ->
-            nic.isUp && nic.name.orEmpty().startsWith("tun")
-        } == true
+        TailscaleVpnService.isTunnelEstablished()
     } catch (t: Throwable) {
         Log.w(TAG, "tunUp: ${t.message}")
         false
+    }
+
+    /**
+     * 手机上是否有**别的** VPN 正在占用系统唯一的 VPN 槽位（常见如 Clash）。
+     *
+     * 注意：我们自己的隧道建立后默认网络本身也带 TRANSPORT_VPN，所以先排除 [tunUp]。
+     * 其它 VPN 在跑时 `VpnService.Builder.establish()` 会返回 null，隧道建不起来，
+     * 界面应明确告知原因，而不是继续尝试启动或显示已建立。
+     */
+    fun otherVpnActive(ctx: Context): Boolean {
+        if (runCatching { tunUp() }.getOrDefault(false)) return false
+        return try {
+            val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        } catch (t: Throwable) {
+            Log.w(TAG, "otherVpnActive: ${t.message}")
+            false
+        }
     }
 
     /**
@@ -107,6 +127,8 @@ object TsTunnel {
             markEverConnected(ctx)
             return false
         }
+        // 别的 VPN 占着槽位时启动也只会 establish 失败；交给看门狗在对方停掉后再拉起。
+        if (otherVpnActive(ctx)) return false
         // 不能拿「引擎状态」当门槛：VpnService 被系统单独回收时引擎往往还活着，
         // 状态甚至是 Running —— 旧逻辑正是因此在 Running 下拒绝重建，隧道一死就一直死。
         // 现在只要「想连 + 没有 tun」就重建，只做 30 s 节流，避免和自身的启动流程抢。
@@ -144,6 +166,7 @@ object TsTunnel {
             markEverConnected(ctx)
             return false
         }
+        if (otherVpnActive(ctx)) return false
         if (!wantsTunnel(ctx) && !everConnected(ctx)) return false
         val now = System.currentTimeMillis()
         if (now - prefs(ctx).getLong(PREF_AUTOSTART, 0L) < 60_000L) return false
@@ -168,6 +191,7 @@ object TsTunnel {
             tun && st == "Running" -> "已连接"
             tun && st == "Starting" -> "隧道已建立，正在连后端"
             tun -> "隧道已建立，后端未连接"
+            otherVpnActive(ctx) -> "未连接 · 其它 VPN 正在运行（如 Clash）"
             needsConsent(ctx) != null -> "未连接 · 需要重新授权"
             !engineUp(ctx) -> "未启动"
             st == "NeedsLogin" -> "未连接 · 需要登录"
@@ -182,6 +206,8 @@ object TsTunnel {
         val tun = runCatching { tunUp() }.getOrDefault(false)
         return when {
             tun -> "隧道只接入本应用，不影响其它 App；与系统 Tailscale 不能同时开。"
+            otherVpnActive(ctx) ->
+                "隧道没启动：手机已有其它 VPN（如 Clash）在运行，Android 同一时间只允许一条 VPN。先停掉它，再回来点「启用隧道」。"
             needsConsent(ctx) != null ->
                 "隧道没启动：Android 只允许一个 VPN，用过别的 VPN 后要把授权还回来。点「管理」授权，之后会自动重连。"
             !engineUp(ctx) -> "隧道没启动。出门（蜂窝 / 别人的 Wi-Fi）时点「管理」启动；同一网段可不用。"
@@ -211,6 +237,7 @@ object TsTunnel {
 
     fun start(ctx: Context) {
         setWants(ctx, true)
+        clearError(ctx)
         // 事件流水：崩在哪一步全靠它 —— 服务启动、引擎启动、VPN 建立是三个不同的位置。
         com.dshgo.app.data.EventLog.event(ctx, "tunnel", "start requested")
         val intent = Intent(ctx, TailscaleVpnService::class.java)
@@ -231,6 +258,7 @@ object TsTunnel {
 
     fun stop(ctx: Context) {
         setWants(ctx, false)
+        clearError(ctx)
         try {
             ctx.startService(
                 Intent(ctx, TailscaleVpnService::class.java)
@@ -238,6 +266,10 @@ object TsTunnel {
             )
         } catch (t: Throwable) {
             Log.w(TAG, "stop: ${t.message}")
+            // Android 8+ 后台启动服务可能被拒绝：至少把引擎的 WantRunning 关掉并停掉服务，
+            // 避免「点停用没反应」。
+            runCatching { Tunnel.get(ctx).setWantRunning(false) }
+            runCatching { ctx.stopService(Intent(ctx, TailscaleVpnService::class.java)) }
         }
     }
 

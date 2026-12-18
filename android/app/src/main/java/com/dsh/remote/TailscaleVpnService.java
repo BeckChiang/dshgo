@@ -32,6 +32,16 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
     private static final java.util.concurrent.ExecutorService commands =
         java.util.concurrent.Executors.newSingleThreadExecutor();
     private volatile boolean stopped;
+    /**
+     * 本应用自己的 VpnService 是否真的通过 establish() 拿到了 TUN fd。
+     * 不能用「系统里有没有 tun* 接口」判断 —— Clash 等其它 VPN 也会留下 tun 接口，
+     * 那样会把别的 VPN 误判成「我们的隧道已建立」（beck.67）。
+     */
+    private static volatile boolean tunnelEstablished = false;
+
+    public static boolean isTunnelEstablished() {
+        return tunnelEstablished;
+    }
 
     private android.net.ConnectivityManager.NetworkCallback underlyingCb;
     private final java.util.LinkedHashSet<android.net.Network> physicalNetworks =
@@ -111,6 +121,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
         String action = intent != null ? intent.getAction() : null;
         if (ACTION_STOP.equals(action)) {
             stopped = true;
+            tunnelEstablished = false;
             commands.execute(() -> Tunnel.get(this).setWantRunning(false));
             close();
             stopSelf();
@@ -230,6 +241,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
 
     @Override
     public void close() {
+        tunnelEstablished = false;
         try {
             libtailscale.Libtailscale.serviceDisconnect(this);
         } catch (Exception ignored) {}
@@ -237,6 +249,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
 
     @Override
     public void disconnectVPN() {
+        tunnelEstablished = false;
         stopSelf();
     }
 
@@ -250,6 +263,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
     @Override
     public void onDestroy() {
         stopped = true;
+        tunnelEstablished = false;
         if (underlyingCb != null) {
             try {
                 ((android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE))
@@ -264,6 +278,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
     @Override
     public void onRevoke() {
         stopped = true;
+        tunnelEstablished = false;
         commands.execute(() -> Tunnel.get(this).setWantRunning(false));
         close();
         stopSelf();
@@ -360,6 +375,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
                 return null;
             }
             Prefs.get(ctx).edit().remove(TS_ERROR).apply();
+            tunnelEstablished = true;
             return new libtailscale.ParcelFileDescriptor() {
                 @Override public int detach() throws Exception {
                     return fd.detachFd();

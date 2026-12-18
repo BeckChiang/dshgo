@@ -393,7 +393,7 @@ fun SetupScreen(
                         lifecycleOwner.lifecycle.addObserver(observer)
                         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                     }
-                    val tsState = remember(tsRefresh) { TsTunnel.state(context) }
+                    val tsState = remember(tsRefresh) { TsTunnel.statusText(context) }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -405,7 +405,7 @@ fun SetupScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                tsStateText(tsState),
+                                tsState,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -2943,15 +2943,6 @@ private fun DeviceDialog(
 private const val PREF_LAN = "lan_url"
 private const val PREF_TAIL = "tail_url"
 private const val PREF_AUTO = "auto_route"
-
-/** 引擎状态 → 一句人话（连接页与设置页共用）。 */
-internal fun tsStateText(state: String): String = when {
-    state.isBlank() -> "未启动"
-    state == "Running" -> "已连接"
-    state == "NeedsLogin" -> "等待登录"
-    state == "Starting" -> "启动中"
-    else -> state
-}
 
 /** 当前是否接在 Wi-Fi / 以太网上：家里局域网只有这两种网络能直连。 */
 private fun isOnWifi(context: Context): Boolean {

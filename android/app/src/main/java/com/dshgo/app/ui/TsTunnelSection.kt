@@ -77,7 +77,7 @@ fun TsTunnelSection() {
                     Spacer(Modifier.height(2.dp))
                     val tsError = if (tunnelled) "" else TsTunnel.lastError(ctx)
                     Text(
-                        if (tsError.isNotBlank()) tsError + "（点「管理」重新授权）"
+                        if (tsError.isNotBlank()) tsError + "（点「管理」处理）"
                         else TsTunnel.hint(ctx),
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                         color = if (tsError.isNotBlank()) DshColor.Danger

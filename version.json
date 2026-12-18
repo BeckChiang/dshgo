@@ -1,6 +1,6 @@
 {
-  "version": "4.5.0-beck.66",
+  "version": "4.5.0-beck.67",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "连接切换、解锁提示与更新流程修复；通知/小组件状态更准；原生库压缩后 APK 体积从约 28MB 降到约 12MB"
+  "notes": "修复其它 VPN（如 Clash）运行时内嵌 Tailscale 误显示已连接、启停按钮卡死；只认本应用建立的隧道；增加其它 VPN 占用提示"
 }
