@@ -19,6 +19,7 @@
     <string name="widget_untitled_session">未命名会话</string>
     <!-- 降级文案：宁可说「没连上」，也不显示 0 或假数据 -->
     <string name="widget_fallback_empty">这个工作区还没有会话</string>
+    <string name="widget_fallback_recent_empty">最近一小时没有活动会话</string>
     <string name="widget_fallback_offline">未连接 · 点开 App</string>
     <string name="widget_fallback_locked">已锁定 · 点开 App 解锁</string>
     <string name="widget_fallback_approval">%1$d 个操作等你批准 · 点开 App</string>
@@ -38,4 +39,6 @@
     <string name="widget_back">返回</string>
     <string name="widget_ws_meta_selected">%1$d 条会话 · 当前选择</string>
     <string name="widget_ws_meta">%1$d 条会话</string>
+    <string name="widget_ws_meta_selected_recent">%1$d 条最近会话 · 当前选择</string>
+    <string name="widget_ws_meta_recent">%1$d 条最近会话</string>
 </resources>

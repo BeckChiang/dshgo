@@ -100,3 +100,63 @@ test('visibleSessionIds 是侧栏可见会话的全集，不受 limit 与后台�
     '所有真实会话都在白名单里；后台/子代理/预置会话不在',
   );
 });
+
+test('activeSessions 汇总最近一小时有活动的会话，跨工作区且不受每区 limit 限制', async () => {
+  const now = Date.now();
+  const longSummary = '摘要：' + '甲'.repeat(150);
+  const A = 'C:\\work\\alpha';
+  const B = 'C:\\work\\beta';
+  const mk = (id, cwd, title) => ({
+    header: { id, cwd, createdAt: 1_700_000_000_000 },
+    __title: title,
+  });
+  const records = [
+    mk('a-1', A, 'Alpha 最近'),
+    mk('a-old', A, 'Alpha 旧会话'),
+    mk('b-1', B, 'Beta 最近'),
+    mk('b-2', B, 'Beta 第二条'),
+  ];
+  const svc = services(records);
+  svc.workspaceRegistry = {
+    list: async () => [
+      { id: 'ws-a', title: 'Alpha', path: A },
+      { id: 'ws-b', title: 'Beta', path: B },
+    ],
+    resolveByPath: async (p) => (p === A ? { id: 'ws-a', title: 'Alpha', path: A } : { id: 'ws-b', title: 'Beta', path: B }),
+  };
+  svc.sessionQuery.observeSession = async (id) => ({
+    projections: { values: {} },
+    events: [
+      {
+        type: 'assistant/message',
+        time: id === 'a-old' ? now - 2 * 60 * 60 * 1000 : now - 5 * 60 * 1000,
+        data: { message: { content: [{ type: 'text', text: id === 'a-1' ? longSummary : `摘要：${id} 摘要` }] } },
+      },
+    ],
+    dispose() {},
+  });
+  const state = await buildWidgetState(svc, { sessionLimit: 1 });
+  const ids = state.activeSessions.map((s) => s.id);
+  assert.ok(ids.includes('a-1'), 'Alpha 的最近会话虽然在每区 limit 之外也必须进活动列表');
+  assert.ok(ids.includes('b-2'), 'Beta 的第二条同样要进');
+  assert.ok(!ids.includes('a-old'), '两小时前的旧会话不该出现');
+  const a1 = state.activeSessions.find((s) => s.id === 'a-1');
+  assert.equal(a1.workspaceTitle, 'Alpha');
+  assert.ok(a1.summary.length > 100, '摘要长度放宽到 240，不再截在 100 字');
+
+  // fresh=1：跳过 contextCache，同一会话有新回答时必须立刻看到新摘要
+  const before = state.activeSessions.find((s) => s.id === 'b-1').summary;
+  svc.sessionQuery.observeSession = async (id) => ({
+    projections: { values: {} },
+    events: [{
+      type: 'assistant/message',
+      time: now,
+      data: { message: { content: [{ type: 'text', text: id === 'b-1' ? '摘要：完成后的新答案' : '摘要：普通' }] } },
+    }],
+    dispose() {},
+  });
+  const cached = await buildWidgetState(svc, { sessionLimit: 1 });
+  assert.equal(cached.activeSessions.find((s) => s.id === 'b-1').summary, before, '默认走 120 秒缓存');
+  const fresh = await buildWidgetState(svc, { sessionLimit: 1, fresh: true });
+  assert.equal(fresh.activeSessions.find((s) => s.id === 'b-1').summary, '完成后的新答案', 'fresh 必须绕过缓存拿最新摘要');
+});

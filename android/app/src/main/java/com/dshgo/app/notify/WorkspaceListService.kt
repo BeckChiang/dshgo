@@ -40,6 +40,8 @@ class WorkspaceFactory(
 
     private var items: List<WidgetState.Workspace> = emptyList()
     private var selectedId: String? = null
+    /** 工作区 id → 最近一小时活动/运行中的会话数；null 表示老宿主，退回会话总数。 */
+    private var activeCounts: Map<String, Int>? = null
 
     override fun onCreate() = Unit
 
@@ -47,6 +49,11 @@ class WorkspaceFactory(
         val state = WidgetStateStore.load(ctx)
         items = state?.workspaces.orEmpty()
         selectedId = WidgetStateStore.selectedWorkspaceId(ctx)
+        activeCounts = state?.let { s ->
+            val source = s.sources["activeSessions"]
+            if (source != "ok" && source != "empty") null
+            else s.workspaces.associate { it.id to (s.activeFor(it.id)?.size ?: 0) }
+        }
     }
 
     override fun onDestroy() {
@@ -59,13 +66,15 @@ class WorkspaceFactory(
         val views = RemoteViews(ctx.packageName, R.layout.widget_workspace_row)
         val ws = items.getOrNull(position) ?: return views
         views.setTextViewText(R.id.widget_ws_row_name, ws.title.ifBlank { ws.id })
-        val count = ws.sessions.size
+        val counts = activeCounts
+        val count = counts?.get(ws.id) ?: ws.sessions.size
         views.setTextViewText(
             R.id.widget_ws_row_meta,
-            if (ws.id == selectedId) {
-                ctx.getString(R.string.widget_ws_meta_selected, count)
-            } else {
-                ctx.getString(R.string.widget_ws_meta, count)
+            when {
+                counts != null && ws.id == selectedId -> ctx.getString(R.string.widget_ws_meta_selected_recent, count)
+                counts != null -> ctx.getString(R.string.widget_ws_meta_recent, count)
+                ws.id == selectedId -> ctx.getString(R.string.widget_ws_meta_selected, count)
+                else -> ctx.getString(R.string.widget_ws_meta, count)
             },
         )
         // 点一行 → 由 provider 的模板 PendingIntent 接住，把 id 与实例号带回去。

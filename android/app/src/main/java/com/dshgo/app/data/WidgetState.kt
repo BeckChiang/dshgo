@@ -40,6 +40,8 @@ data class WidgetState(
     val pricingLabel: String? = null,
     /** 侧栏可见会话的全集（服务端过滤后台/子代理/归档后给出）；通知只对这些会话弹出。 */
     val visibleSessionIds: Set<String> = emptySet(),
+    /** 跨工作区、最近一小时内有过活动或正在运行的会话（服务端新字段，老宿主为空）。 */
+    val activeSessions: List<ActiveSession> = emptyList(),
 ) {
 
     data class Workspace(
@@ -82,9 +84,40 @@ data class WidgetState(
 
     data class Balance(val amount: Double, val currency: String)
 
+    /**
+     * 活动会话：带工作区名与更完整的摘要，不受每个工作区只展示 5 条的限制。
+     * 手机通知、活动列表和 App 内工作区切换条都读这一份。
+     */
+    data class ActiveSession(
+        val id: String,
+        val title: String,
+        val workspaceId: String,
+        val workspaceTitle: String,
+        val status: String,
+        val running: Boolean,
+        val summary: String? = null,
+        val todo: List<String> = emptyList(),
+        val lastActiveAt: Long? = null,
+    )
+
     /** 按 id 取工作区；id 找不到（工作区被删/改名）时退回第一个，避免卡片空白。 */
     fun workspace(id: String?): Workspace? =
         workspaces.firstOrNull { it.id == id } ?: workspaces.firstOrNull()
+
+    /**
+     * 某个工作区里最近一小时活动过或正在运行的会话。
+     *
+     * 返回 null 表示老宿主没有可靠的 `activeSessions` 数据（字段缺失或这组数据源失败），
+     * 调用方应退回展示工作区自带的会话列表；返回空列表才表示「确实没有活动会话」。
+     */
+    fun activeFor(workspaceId: String, now: Long = System.currentTimeMillis()): List<ActiveSession>? {
+        val source = sources["activeSessions"] ?: return null
+        if (source != "ok" && source != "empty") return null
+        val cutoff = now - 3_600_000L
+        return activeSessions.filter {
+            it.workspaceId == workspaceId && (it.running || (it.lastActiveAt ?: 0L) >= cutoff)
+        }
+    }
 
     companion object {
 
@@ -139,6 +172,35 @@ data class WidgetState(
                 }
                 ?.takeIf { !it.amount.isNaN() }
 
+            val activeSessions = ArrayList<ActiveSession>()
+            root.optJSONArray("activeSessions")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val s = arr.optJSONObject(i) ?: continue
+                    val id = s.optString("id")
+                    if (id.isEmpty() || isInternalSession(id)) continue
+                    val status = s.optString("status", "idle")
+                    activeSessions.add(
+                        ActiveSession(
+                            id = id,
+                            title = s.optString("title").ifBlank { "未命名会话" },
+                            workspaceId = s.optString("workspaceId"),
+                            workspaceTitle = s.optString("workspaceTitle").ifBlank { "DSH" },
+                            status = status,
+                            running = s.optBoolean("running", false) || status == "running" || status == "live",
+                            summary = if (s.isNull("summary")) null else scrubSummary(s.optString("summary")),
+                            todo = s.optJSONArray("todo")?.let { todoArr ->
+                                (0 until todoArr.length()).mapNotNull { idx ->
+                                    todoArr.optString(idx).takeIf { t -> t.isNotBlank() }
+                                }
+                            }.orEmpty(),
+                            lastActiveAt = if (s.has("lastActiveAt") && !s.isNull("lastActiveAt")) {
+                                s.optLong("lastActiveAt").takeIf { it > 0L }
+                            } else null,
+                        ),
+                    )
+                }
+            }
+
             return WidgetState(
                 workspaces = workspaces,
                 schedules = schedules,
@@ -147,6 +209,7 @@ data class WidgetState(
                 updatedAt = root.optString("updatedAt").ifBlank { null },
                 pricingLabel = root.optString("pricingLabel").ifBlank { null },
                 visibleSessionIds = visibleSessionIds(root, workspaces),
+                activeSessions = activeSessions,
             )
         }
 
@@ -221,7 +284,7 @@ data class WidgetState(
             .filterNot { MARK_ONLY.matches(it) }
             .filterNot { TIME_BOUND.matches(it) }
         val joined = lines.joinToString(" ").replace(Regex("\\s+"), " ").trim()
-        return joined.takeIf { it.isNotEmpty() }?.let { if (it.length > 100) it.take(100) + "…" else it }
+        return joined.takeIf { it.isNotEmpty() }?.let { if (it.length > 240) it.take(240) + "…" else it }
     }
     }
 }
@@ -316,6 +379,21 @@ object WidgetStateStore {
                             })
                         }
                     })
+                })
+            }
+        })
+        put("activeSessions", JSONArray().apply {
+            s.activeSessions.forEach { a ->
+                put(JSONObject().apply {
+                    put("id", a.id)
+                    put("title", a.title)
+                    put("workspaceId", a.workspaceId)
+                    put("workspaceTitle", a.workspaceTitle)
+                    put("status", a.status)
+                    put("running", a.running)
+                    put("summary", a.summary ?: JSONObject.NULL)
+                    put("lastActiveAt", a.lastActiveAt ?: JSONObject.NULL)
+                    put("todo", JSONArray().apply { a.todo.forEach { put(it) } })
                 })
             }
         })

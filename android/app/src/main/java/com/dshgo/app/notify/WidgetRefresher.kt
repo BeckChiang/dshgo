@@ -12,6 +12,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * 小组件的「数据 → 界面」泵。
@@ -63,6 +66,10 @@ object WidgetRefresher {
     var lastState: com.dshgo.app.data.WidgetState? = null
         private set
 
+    /** 可观察的快照流：App 内工作区切换条 / 活动列表跟着它重组。 */
+    private val _state = MutableStateFlow<com.dshgo.app.data.WidgetState?>(null)
+    val state: StateFlow<com.dshgo.app.data.WidgetState?> = _state.asStateFlow()
+
     /**
      * 某个会话自己的待完成条目。
      *
@@ -70,10 +77,8 @@ object WidgetRefresher {
      * 写着 B 会话的待完成项 —— 用户一眼能看出对不上。
      */
     fun todoFor(sessionId: String, limit: Int = 2): List<String> =
-        lastState?.workspaces.orEmpty()
-            .flatMap { it.sessions }
-            .filter { it.id == sessionId }
-            .flatMap { it.todo }
+        (lastState?.activeSessions.orEmpty().filter { it.id == sessionId }.flatMap { it.todo } +
+            lastState?.workspaces.orEmpty().flatMap { it.sessions }.filter { it.id == sessionId }.flatMap { it.todo })
             .distinct()
             .take(limit)
 
@@ -229,7 +234,7 @@ object WidgetRefresher {
      */
     suspend fun fetchNow(ctx: Context): com.dshgo.app.data.WidgetState? =
         withContext(Dispatchers.IO) {
-            when (val r = WidgetStateClient.fetch(ctx.applicationContext)) {
+            when (val r = WidgetStateClient.fetch(ctx.applicationContext, fresh = true)) {
                 is WidgetStateClient.Result.Ok -> runCatching {
                     com.dshgo.app.data.WidgetState.parse(org.json.JSONObject(r.raw))
                 }.getOrNull()
@@ -314,6 +319,7 @@ object WidgetRefresher {
                     is WidgetStateClient.Result.Ok -> {
                         WidgetStateStore.save(app, r.raw)
                         lastState = runCatching { com.dshgo.app.data.WidgetState.parse(org.json.JSONObject(r.raw)) }.getOrNull()
+                        lastState?.let { _state.value = it }
                         lastOutcome = Outcome.Ok
                         failStreak = 0
                         lastError = ""
@@ -341,12 +347,19 @@ object WidgetRefresher {
                     }
                     is WidgetStateClient.Result.Failed -> {
                         // 失败不删缓存：上一次的数据比「未连接」有用得多。
-                        lastOutcome = Outcome.Offline
                         lastError = shortReason(r.message)
                         failStreak = minOf(failStreak + 1, 4)
-                        // 所有候选都连不上：电脑可能换了网段（DHCP 续租、路由器重启）。
-                        // 扫本网段找 3081（仅 Wi-Fi，内部 60 s 节流，最坏 3 s）。
-                        runCatching { com.dshgo.app.data.NetScan.scanIfDue(app) }
+                        // 刚成功过就遇到一次失败（典型是电脑重启上游/代理短暂 502）：
+                        // 先保持「已连接」最多 45 秒，由后续刷新确认；持续失败才切成未连接。
+                        // 否则一次网关抖动就会让小组件和通知标题闪成「未连接 · HTTP 502」。
+                        val justSucceeded = lastOutcome == Outcome.Ok &&
+                            System.currentTimeMillis() - lastOkAt < 45_000L
+                        if (!justSucceeded) {
+                            lastOutcome = Outcome.Offline
+                            // 所有候选都连不上：电脑可能换了网段（DHCP 续租、路由器重启）。
+                            // 扫本网段找 3081（仅 Wi-Fi，内部 60 s 节流，最坏 3 s）。
+                            runCatching { com.dshgo.app.data.NetScan.scanIfDue(app) }
+                        }
                     }
                 }
                 // 无论成败都重绘：成功换新数据，失败退回缓存/降级文案。

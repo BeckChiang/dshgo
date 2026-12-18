@@ -49,6 +49,12 @@ fun NoticePanel(
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // 通知列表只保留最近一小时：更早的完成记录对「现在要处理什么」没有帮助。
+    // 受限于重组时机，这个时间窗口在面板重新打开时会重新计算。
+    val recent = androidx.compose.runtime.remember(notices) {
+        val cutoff = System.currentTimeMillis() - 3_600_000L
+        notices.filter { it.at >= cutoff }
+    }
     Surface(
         modifier = modifier.width(330.dp),
         shape = RoundedCornerShape(18.dp),
@@ -111,14 +117,14 @@ fun NoticePanel(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                 )
-                if (notices.isNotEmpty()) {
+                if (recent.isNotEmpty()) {
                     TextButton(onClick = onClear) {
                         Text("清空", style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
 
-            if (notices.isEmpty()) {
+            if (recent.isEmpty()) {
                 Column(
                     Modifier
                         .fillMaxWidth()
@@ -126,7 +132,7 @@ fun NoticePanel(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        "还没有通知",
+                        "最近一小时没有通知",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -145,7 +151,7 @@ fun NoticePanel(
                     ),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    items(notices, key = { it.id }) { n ->
+                    items(recent, key = { it.id }) { n ->
                         NoticeRow(n, onOpen)
                     }
                 }
@@ -197,7 +203,7 @@ private fun NoticeRow(notice: SessionWatcher.Notice, onOpen: (SessionWatcher.Not
                     it,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
+                    maxLines = if (isError) 2 else 4,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

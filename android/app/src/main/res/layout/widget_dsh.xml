@@ -49,14 +49,21 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <!-- 工作区切换条：放得下时一个工作区一枚胶囊，点谁切谁 -->
-            <LinearLayout
-                android:id="@+id/widget_chips"
+            <!-- 工作区切换条：一个工作区一枚胶囊，横向可滑动，点谁切谁 -->
+            <HorizontalScrollView
+                android:id="@+id/widget_chips_scroll"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_vertical"
-                android:gravity="center_vertical"
-                android:orientation="horizontal" />
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:id="@+id/widget_chips"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
 
             <!-- 兜底：一个工作区都不认识时仍显示一个标题 -->
             <TextView

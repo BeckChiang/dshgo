@@ -210,7 +210,7 @@ object NotificationCenter {
         }
         ) && NotificationManagerCompat.from(ctx).areNotificationsEnabled()
 
-    fun post(ctx: Context, notice: SessionWatcher.Notice) {
+    fun post(ctx: Context, notice: SessionWatcher.Notice, silent: Boolean = false) {
         if (!granted(ctx)) return
         ensureDoneChannel(ctx)
 
@@ -241,6 +241,8 @@ object NotificationCenter {
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(pi)
             .setAutoCancel(true)
+            // 晚到的摘要补齐同一条通知（相同 id）时原地更新，不能再响一次。
+            .setOnlyAlertOnce(silent)
             // HIGH 才会弹横幅；DEFAULT 只进通知栏，很容易被当成「没通知」
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)

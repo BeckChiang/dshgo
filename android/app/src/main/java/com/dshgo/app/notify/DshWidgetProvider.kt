@@ -206,27 +206,21 @@ class DshWidgetProvider : AppWidgetProvider() {
             val workspaces = state?.workspaces.orEmpty()
             val workspace = state?.workspace(WidgetStateStore.selectedWorkspaceId(ctx))
             val currentWorkspace = workspace ?: workspaces.firstOrNull()
-            val chipsWidthDp = workspaces.sumOf { workspaceChipWidthDp(ctx, it.title).toDouble() }.toFloat()
-            val availableDp = workspaceAreaWidthDp(ctx, appWidgetId) -
-                (if (showBalance) balanceWidthDp(ctx, balanceText) else 0f)
 
-            // 工作区切换：放得下就一个工作区一枚胶囊，点谁切谁；
-            // 工作区变多（或标题太长）装不下时，只留当前工作区胶囊，点它打开完整的选择页。
-            // 这样无论多少个工作区，右侧的刷新与余额都不会被挤出屏幕。
+            // 工作区切换：胶囊条放进横向滚动容器后，工作区再多也能一个工作区一枚胶囊、
+            // 点谁切谁，不用再「点当前工作区 → 翻到选择页 → 再点目标」两步走；
+            // 鲸鱼图标仍保留为完整选择页入口。刷新与余额不参与滚动，始终可见。
             removeAllViews(R.id.widget_chips)
-            val showChips = workspaces.isNotEmpty() &&
-                workspaces.size <= MAX_CHIPS &&
-                chipsWidthDp <= availableDp
             if (workspaces.isEmpty()) {
-                setViewVisibility(R.id.widget_chips, View.GONE)
+                setViewVisibility(R.id.widget_chips_scroll, View.GONE)
                 setViewVisibility(R.id.widget_workspace, View.VISIBLE)
                 setTextViewText(R.id.widget_workspace, currentWorkspace?.title ?: "DSH")
                 setOnClickPendingIntent(
                     R.id.widget_workspace,
                     appTap(ctx, MainActivity.ACTION_RECENT_SESSION, 1),
                 )
-            } else if (showChips) {
-                setViewVisibility(R.id.widget_chips, View.VISIBLE)
+            } else {
+                setViewVisibility(R.id.widget_chips_scroll, View.VISIBLE)
                 setViewVisibility(R.id.widget_workspace, View.GONE)
                 workspaces.forEachIndexed { index, ws ->
                     val chip = RemoteViews(ctx.packageName, R.layout.widget_chip)
@@ -247,18 +241,6 @@ class DshWidgetProvider : AppWidgetProvider() {
                     )
                     addView(R.id.widget_chips, chip)
                 }
-            } else {
-                setViewVisibility(R.id.widget_chips, View.VISIBLE)
-                setViewVisibility(R.id.widget_workspace, View.GONE)
-                val picker = RemoteViews(ctx.packageName, R.layout.widget_chip)
-                picker.setTextViewText(R.id.widget_chip_text, "${currentWorkspace?.title ?: "DSH"} ▾")
-                picker.setInt(R.id.widget_chip_text, "setBackgroundResource", R.drawable.widget_pill)
-                picker.setTextColor(R.id.widget_chip_text, ctx.getColor(R.color.wg_pill_text))
-                picker.setOnClickPendingIntent(
-                    R.id.widget_chip_text,
-                    pageTap(ctx, appWidgetId, WidgetStateStore.PAGE_WORKSPACES),
-                )
-                addView(R.id.widget_chips, picker)
             }
             setOnClickPendingIntent(
                 R.id.widget_root,
@@ -282,7 +264,7 @@ class DshWidgetProvider : AppWidgetProvider() {
                 if (onWorkspaces) View.VISIBLE else View.GONE,
             )
             // 工作区页不显示胶囊条：这一页本身就是选择器，再叠一排胶囊只会让人点错。
-            if (onWorkspaces) setViewVisibility(R.id.widget_chips, View.GONE)
+            if (onWorkspaces) setViewVisibility(R.id.widget_chips_scroll, View.GONE)
             // 鲸鱼图标兼作「工作区菜单」入口：胶囊放得下时直接点胶囊，放不下时点这里。
             setOnClickPendingIntent(
                 R.id.widget_whale,
@@ -367,6 +349,11 @@ class DshWidgetProvider : AppWidgetProvider() {
             }
             if (summary.approvals > 0) {
                 return ctx.getString(R.string.widget_fallback_approval, summary.approvals)
+            }
+            val ws = state.workspace(WidgetStateStore.selectedWorkspaceId(ctx))
+            val active = ws?.let { state.activeFor(it.id) }
+            if (active != null && active.isEmpty()) {
+                return ctx.getString(R.string.widget_fallback_recent_empty)
             }
             return ctx.getString(R.string.widget_fallback_empty)
         }
@@ -495,6 +482,8 @@ class DshWidgetProvider : AppWidgetProvider() {
         private fun selectWorkspace(ctx: Context, workspaceId: String, code: Int): PendingIntent {
             val i = Intent(ctx, DshWidgetProvider::class.java)
                 .setAction(ACTION_SELECT_WORKSPACE)
+                // PendingIntent 身份不看 extras：data 里带上工作区与位置，多个实例/多枚胶囊才不会互相覆盖。
+                .setData(Uri.parse("dshgo://select/$workspaceId/$code"))
                 .putExtra(EXTRA_WORKSPACE_ID, workspaceId)
             return PendingIntent.getBroadcast(
                 ctx,

@@ -178,6 +178,8 @@ object SessionWatcher {
      * 数据全都来自事件流，本来就有；以前只是没展示出来。
      */
     data class Summary(
+        /** 是否连上了 DSH；没连上时常驻通知标题应明确写「DSH 未连接」。 */
+        val connected: Boolean = true,
         val running: Int = 0,
         val approvals: Int = 0,
         /** 会话里「待完成」的条目（最多 2 条）；有就优先显示在常驻通知上。 */
@@ -208,6 +210,7 @@ object SessionWatcher {
         val actionable: Boolean get() = firstApproval != null
 
         fun title(): String = when {
+            !connected -> "DSH 未连接"
             approvals > 1 -> "$approvals 个操作等你批准"
             approvals == 1 -> "等你批准：${firstApproval?.toolName ?: "一个操作"}"
             running > 0 -> "DSH 正在运行（$running 个会话）"
@@ -235,10 +238,6 @@ object SessionWatcher {
                 if (isNotEmpty()) append(" · ")
                 append(runningLabel())
             }
-            if (lastDoneTitle != null && lastDoneAt > 0) {
-                if (isNotEmpty()) append(" · ")
-                append("刚完成「").append(lastDoneTitle.take(18)).append("」")
-            }
             // host 自己就带着「已连接 192.168.31.221（局域网）」/「未连接 · 隧道没启动」，
             // 这里只负责连接符 —— 再套一层「已连接」会变成「已连接 未连接…」。
             append(if (isEmpty()) "" else " · ").append(host)
@@ -255,10 +254,6 @@ object SessionWatcher {
                 append(it.take(60))
             }
             if (isEmpty() && running > 0) append("正在执行…")
-            if (lastDoneTitle != null && lastDoneAt > 0) {
-                if (isNotEmpty()) append(" · ")
-                append("刚完成「").append(lastDoneTitle.take(18)).append("」")
-            }
             if (isEmpty()) append(host).append(" · 会话跑完会通知你")
         }
     }
@@ -518,13 +513,22 @@ object SessionWatcher {
         for (id in snap.finished) {
             var space: String? = null
             var todo: List<String>? = null
-            state.workspaces.forEach { ws ->
-                ws.sessions.firstOrNull { it.id == id }?.let {
-                    space = ws.title
-                    todo = it.todo
+            var summary: String? = null
+            val active = state.activeSessions.firstOrNull { it.id == id }
+            if (active != null) {
+                space = active.workspaceTitle
+                todo = active.todo
+                summary = active.summary
+            } else {
+                state.workspaces.forEach { ws ->
+                    ws.sessions.firstOrNull { it.id == id }?.let {
+                        space = ws.title
+                        todo = it.todo
+                        summary = it.summary
+                    }
                 }
             }
-            push(id, Kind.Done, null, space = space, todo = todo)
+            push(id, Kind.Done, null, space = space, todo = todo, summary = summary)
         }
         refreshSummary()
     }
@@ -535,6 +539,7 @@ object SessionWatcher {
         val s = synchronized(this) {
             val spaces = snapSpaces
             Summary(
+                connected = false,
                 // 有快照就用快照的总数（覆盖全部工作区）；还没有快照时退回事件流。
                 running = if (spaces.isEmpty()) running.size else spaces.sumOf { it.running },
                 spaces = spaces,
@@ -548,15 +553,17 @@ object SessionWatcher {
         // ★ 通道标签每次现算：服务 onCreate 时闭包下来的 host 会过时 ——
         //   清掉通知后重贴的那条就写着错的通道（bug 1）。
         val label = WidgetRefresher.channelLabel(ctx)
-        val summaryChanged = _summary.value != s
+        val connected = label.startsWith("已连接")
+        val finalSummary = if (s.connected == connected) s else s.copy(connected = connected)
+        val summaryChanged = _summary.value != finalSummary
         val labelChanged = lastChannelLabel != label
         if (!summaryChanged && !labelChanged) return // 没变就别刷，省电
-        if (summaryChanged) _summary.value = s
+        if (summaryChanged) _summary.value = finalSummary
         lastChannelLabel = label
-        NotificationCenter.updateForeground(ctx, label, s)
+        NotificationCenter.updateForeground(ctx, label, finalSummary)
         if (!summaryChanged) return
         // 桌面上放着小组件的话，一起刷新 —— 那是最常被瞟一眼的地方
-        DshWidgetProvider.update(ctx, s)
+        DshWidgetProvider.update(ctx, finalSummary)
         // 会话版的卡片还要会话列表/上下文/余额，这些只有 widget 端点有；
         // 状态流变了就顺手拉一次（WidgetRefresher 内部有单飞+3s 节流，不会打爆）。
         // 不在这里开长连接：网络复用这条 WS/轮询已有的节奏。
@@ -723,13 +730,22 @@ object SessionWatcher {
             if (st != null) onSnapshot(st)   // 快照差集里若包含这条，它自己会弹
             var space: String? = null
             var todo: List<String>? = null
-            st?.workspaces?.forEach { ws ->
-                ws.sessions.firstOrNull { it.id == sessionId }?.let {
-                    space = ws.title
-                    todo = it.todo
+            var summary: String? = null
+            val active = st?.activeSessions?.firstOrNull { it.id == sessionId }
+            if (active != null) {
+                space = active.workspaceTitle
+                todo = active.todo
+                summary = active.summary
+            } else {
+                st?.workspaces?.forEach { ws ->
+                    ws.sessions.firstOrNull { it.id == sessionId }?.let {
+                        space = ws.title
+                        todo = it.todo
+                        summary = it.summary
+                    }
                 }
             }
-            push(sessionId, Kind.Done, null, space = space, todo = todo)
+            push(sessionId, Kind.Done, null, space = space, todo = todo, summary = summary)
         }
     }
 
@@ -739,6 +755,7 @@ object SessionWatcher {
         detail: String?,
         space: String? = null,
         todo: List<String>? = null,
+        summary: String? = null,
     ) {
         val now = System.currentTimeMillis()
         // 只提示侧栏里看得到的活动会话；插件后台会话（mnemon-* 等）即使从事件流
@@ -746,7 +763,10 @@ object SessionWatcher {
         if (!isNotifiableSession(sessionId, visibleSessionIds)) return
         // 两条通路（WS 事件 / 快照差集）都会报同一件事：按会话原子认领，
         // 每轮完成只发一条；只有重新观察到 running=true 才允许下一次通知。
-        if (kind == Kind.Done && !completions.claim(sessionId)) return
+        if (kind == Kind.Done && !completions.claim(sessionId)) {
+            enrichDone(sessionId, space, summary, todo)
+            return
+        }
         val base = synchronized(this) { titles[sessionId] }
             ?: "会话 ${sessionId.removePrefix("session-").take(8)}"
         // 两个工作区同时用时，「second · xxx」比光一个会话名有用得多
@@ -759,16 +779,21 @@ object SessionWatcher {
             at = now,
             kind = kind,
             space = space,
-            // 按会话取「待完成」：全局聚合会把别的会话的待办写进这条通知。
             detail = run {
-                // 优先用快照里这条会话自己的「待完成」；没有才退回缓存按会话取。
-                val mine = todo?.takeIf { it.isNotEmpty() }
-                    ?: WidgetRefresher.todoFor(sessionId)
-                if (mine.isEmpty()) detail
-                else buildString {
-                    append("待完成：")
-                    append(mine.joinToString(" · ") { it.take(40) })
-                    if (!detail.isNullOrBlank()) append(" · ").append(detail.take(60))
+                // 完成通知优先放整段回答摘要（最多 240 字，见 WidgetState.scrubSummary），
+                // 没有摘要时才退回「待完成」——待办是接下来要做的事，不是刚做完的回答。
+                if (kind == Kind.Done && !summary.isNullOrBlank()) {
+                    summary
+                } else {
+                    // 按会话取「待完成」：全局聚合会把别的会话的待办写进这条通知。
+                    val mine = todo?.takeIf { it.isNotEmpty() }
+                        ?: WidgetRefresher.todoFor(sessionId)
+                    if (mine.isEmpty()) detail
+                    else buildString {
+                        append("待完成：")
+                        append(mine.joinToString(" · ") { it.take(40) })
+                        if (!detail.isNullOrBlank()) append(" · ").append(detail.take(60))
+                    }
                 }
             },
         )
@@ -777,6 +802,36 @@ object SessionWatcher {
         save()
 
         appContext?.let { NotificationCenter.post(it, notice) }
+    }
+
+    /**
+     * 通知先发出去、摘要后到（WS 事件比快照早，或者首份快照里这条还没带摘要）时，
+     * 用晚到的同一轮快照把正文补齐；不重复响铃、不新增未读数。
+     */
+    private fun enrichDone(
+        sessionId: String,
+        space: String?,
+        summary: String?,
+        todo: List<String>?,
+    ) {
+        if (summary.isNullOrBlank() && todo.isNullOrEmpty()) return
+        val updated = synchronized(this) {
+            val current = _notices.value
+            val index = current.indexOfFirst { it.sessionId == sessionId && it.kind == Kind.Done }
+            if (index < 0) return
+            val old = current[index]
+            val newDetail = when {
+                !summary.isNullOrBlank() -> summary
+                old.detail != null -> old.detail
+                else -> "待完成：" + todo!!.joinToString(" · ") { it.take(40) }
+            }
+            if (newDetail == old.detail) return
+            val fresh = old.copy(detail = newDetail, space = space ?: old.space, title = if (space.isNullOrBlank()) old.title else "${space} · ${old.title.substringAfter(" · ")}")
+            _notices.value = current.toMutableList().also { it[index] = fresh }
+            fresh
+        }
+        save()
+        appContext?.let { NotificationCenter.post(it, updated, silent = true) }
     }
 
     // ------------------------------------------------------------------

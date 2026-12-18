@@ -30,8 +30,17 @@ class WidgetListService : RemoteViewsService() {
 /** 会话行的 RemoteViewsFactory：把缓存里的会话列表画成一屏可滚动的行。 */
 class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsFactory {
 
-    /** 行数据：会话本体 + 是否高亮为「等审批」（高亮行换一套布局）。 */
-    data class Row(val session: WidgetState.Session, val alert: Boolean)
+    /** 一行要显示的全部字段；活动会话与工作区自带会话统一映射成它。 */
+    data class Row(
+        val id: String,
+        val title: String,
+        val summary: String?,
+        val running: Boolean,
+        val contextPercent: Int?,
+        val alert: Boolean,
+        val pinned: Boolean,
+        val lastActiveAt: Long = 0L,
+    )
 
     private var rows: List<Row> = emptyList()
 
@@ -49,17 +58,16 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
 
     override fun getViewAt(position: Int): RemoteViews {
         val row = rows.getOrNull(position) ?: return RemoteViews(ctx.packageName, R.layout.widget_dsh_row)
-        val session = row.session
         val layout = if (row.alert) R.layout.widget_dsh_row_alert else R.layout.widget_dsh_row
         val views = RemoteViews(ctx.packageName, layout)
 
         views.setTextViewText(
             R.id.widget_row_title,
-            session.title.ifBlank { ctx.getString(R.string.widget_untitled_session) },
+            row.title.ifBlank { ctx.getString(R.string.widget_untitled_session) },
         )
 
         // 摘要：端点上没有就整行隐藏，不留一条空白。
-        val text = session.summary?.trim().orEmpty()
+        val text = row.summary?.trim().orEmpty()
         if (text.isEmpty()) {
             views.setViewVisibility(R.id.widget_row_summary, View.GONE)
         } else {
@@ -69,7 +77,7 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
 
         // 状态以「事件流知道的实时状态」为准：widget 快照有节流，
         // 而底栏计数是实时的 —— 两者不一致时用户会觉得「明明在跑，行还是灰的」。
-        val liveRunning = session.isRunning || SessionWatcher.liveRunningIds().contains(session.id)
+        val liveRunning = row.running || SessionWatcher.liveRunningIds().contains(row.id)
 
         // 第三行：状态 + 是否在等审批。这一行是「加大文字、增多内容」后的信息主位。
         val status = when {
@@ -92,12 +100,12 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
         // 没有上下文数据就显示「—」：0% 会被读成「几乎为空」，是错误信息。
         views.setTextViewText(
             R.id.widget_row_pct,
-            session.contextPercent?.let { "$it%" } ?: "—",
+            row.contextPercent?.let { "$it%" } ?: "—",
         )
 
         // 行内点击：填进一个带 sessionId 的 Intent，由 provider 的模板 PendingIntent 承接。
         // 集合视图里每一行不能自己带 PendingIntent（会被忽略），必须走 fillInIntent。
-        val fill = Intent().putExtra(NotificationCenter.EXTRA_SESSION_ID, session.id)
+        val fill = Intent().putExtra(NotificationCenter.EXTRA_SESSION_ID, row.id)
         views.setOnClickFillInIntent(R.id.widget_row_root, fill)
         return views
     }
@@ -126,12 +134,48 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
             // 快照 8 秒才来一次，于是出现过「绿点立刻变亮、但行还在原位」的割裂：
             // getViewAt 读实时状态、load() 读快照，两处不一致就会这样。
             val live = SessionWatcher.liveRunningIds()
+            val byId = workspace.sessions.associateBy { it.id }
+            val active = state.activeFor(workspace.id)
+            if (active != null) {
+                // 新宿主：只展示最近一小时活动过或正在运行的会话（可跨工作区，不受每区 5 条限制）。
+                return active
+                    .map { a ->
+                        val s = byId[a.id]
+                        Row(
+                            id = a.id,
+                            title = a.title,
+                            summary = a.summary ?: s?.summary,
+                            running = a.running || live.contains(a.id),
+                            contextPercent = s?.contextPercent,
+                            alert = s?.pendingApproval == true,
+                            pinned = s?.pinned == true,
+                            lastActiveAt = a.lastActiveAt ?: 0L,
+                        )
+                    }
+                    .sortedWith(
+                        compareByDescending<Row> { it.alert }
+                            .thenByDescending { it.running }
+                            .thenByDescending { it.pinned }
+                            .thenByDescending { it.lastActiveAt },
+                    )
+            }
+            // 老宿主没有 activeSessions：保持原行为，退回展示工作区自带的会话。
             return workspace.sessions
-                .map { Row(it, it.pendingApproval) }
+                .map {
+                    Row(
+                        id = it.id,
+                        title = it.title,
+                        summary = it.summary,
+                        running = it.isRunning || live.contains(it.id),
+                        contextPercent = it.contextPercent,
+                        alert = it.pendingApproval,
+                        pinned = it.pinned,
+                    )
+                }
                 .sortedWith(
                     compareByDescending<Row> { it.alert }
-                        .thenByDescending { it.session.isRunning || live.contains(it.session.id) }
-                        .thenByDescending { it.session.pinned },
+                        .thenByDescending { it.running }
+                        .thenByDescending { it.pinned },
                 )
         }
     }

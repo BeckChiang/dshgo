@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -66,7 +67,11 @@ object WidgetStateClient {
         data class Failed(val message: String) : Result
     }
 
-    suspend fun fetch(ctx: Context): Result = withContext(Dispatchers.IO) {
+    /**
+     * @param fresh true 时带 `fresh=1`：服务端跳过 20 秒响应缓存与会话摘要缓存。
+     *   回答刚完成时通知要拿到最新摘要，不能等缓存过期。
+     */
+    suspend fun fetch(ctx: Context, fresh: Boolean = false): Result = withContext(Dispatchers.IO) {
         // 地址不是「入口地址」那么简单：小组件可能在后台、App 没打开过、
         // 用户又刚切过网络 —— 交给 WidgetDevice 按「选定设备 + 当前网络」算。
         // 通道独立检查：小组件不等 App 的当前入口，自己按 TCP 可达性排一遍。
@@ -88,7 +93,17 @@ object WidgetStateClient {
 
         var lastFailure: Result = Result.Failed("未配置入口地址")
         for (base in bases) {
-            when (val r = fetchOne(ctx, base)) {
+            var r = fetchOne(ctx, base, fresh)
+            // 桌面端正在重启 / 上游短暂不可达时代理会回 502；一次抖动不该让卡片立刻
+            // 变成「未连接 · HTTP 502」。对网关类 5xx 原地重试两次再算失败。
+            var attempt = 0
+            while (r is Result.Failed && isTransient(r.message) && attempt < 2) {
+                attempt++
+                EventLog.event(ctx, "widget", "retry ${attempt} ${short(base)} ${r.message.take(30)}")
+                delay(if (attempt == 1) 350L else 900L)
+                r = fetchOne(ctx, base, fresh)
+            }
+            when (r) {
                 is Result.Ok -> {
                     EventLog.event(ctx, "widget", "ok ${short(base)} ${r.raw.length}b")
                     return@withContext r
@@ -106,6 +121,9 @@ object WidgetStateClient {
         }
         return@withContext lastFailure
     }
+
+    private fun isTransient(message: String): Boolean =
+        message == "HTTP 502" || message == "HTTP 503" || message == "HTTP 504"
 
     /**
      * 把 `dshgo-unlock` 在候选地址之间搬一份。
@@ -177,14 +195,15 @@ object WidgetStateClient {
     }
 
     /** 单条地址的抓取 + 解锁重试。 */
-    private suspend fun fetchOne(ctx: Context, base: String): Result = withContext(Dispatchers.IO) {
+    private suspend fun fetchOne(ctx: Context, base: String, fresh: Boolean = false): Result = withContext(Dispatchers.IO) {
         try {
-            var (code, body) = get(ctx, "$base$PATH?sessions=$SESSION_LIMIT")
+            val url = "$base$PATH?sessions=$SESSION_LIMIT" + if (fresh) "&fresh=1" else ""
+            var (code, body) = get(ctx, url)
             // 未解锁：401 + {"error":{"code":"locked"},"needAuth":true}。
             // 复用 App 里已保存的访问密码解锁一次再重试；拿不到密码就算 locked。
             if (code == 401 || (code == 403 && body.contains("needAuth"))) {
                 if (!tryUnlock(ctx, base)) return@withContext Result.Locked
-                val retry = get(ctx, "$base$PATH?sessions=$SESSION_LIMIT")
+                val retry = get(ctx, url)
                 code = retry.first
                 body = retry.second
             }

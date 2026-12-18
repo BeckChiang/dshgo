@@ -107,6 +107,10 @@ import com.dshgo.app.ui.DshLoadingOverlay
 import com.dshgo.app.ui.LockScreen
 import com.dshgo.app.ui.PageErrorOverlay
 import com.dshgo.app.ui.DshStatusStrip
+import com.dshgo.app.ui.WorkspaceSwitcherStrip
+import com.dshgo.app.ui.WorkspaceStripHeight
+import com.dshgo.app.data.WidgetState
+import com.dshgo.app.data.WidgetStateStore
 import com.dshgo.app.ui.Screen
 import com.dshgo.app.ui.SettingsSheet
 import com.dshgo.app.ui.SetupScreen
@@ -459,6 +463,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     onClosePanel = { ui = ui.copy(panelOpen = false) },
                     onClearNotices = { SessionWatcher.clear() },
                     onOpenNotice = { sessionId -> openSessionFromNotice(sessionId) },
+                    onSwitchWorkspace = { sessionId -> openSessionFromNotice(sessionId) },
                     onDismissCrash = {
                         CrashLog.clear(this)
                         ui = ui.copy(crashReport = null)
@@ -1147,10 +1152,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         // 之前是先置 dshReady = false 再判断 same，于是「同一个对话重复进入」时
         // 既不 reload 也永远等不到 onPageFinished —— 遮罩一直转，只能手动刷新才回来。
         if (loaded && prefs.lastSessionId() == sessionId) {
-            ui = ui.copy(panelOpen = false, screen = Screen.Dsh, dshError = null)
+            ui = ui.copy(panelOpen = false, screen = Screen.Dsh, dshError = null, currentSessionId = sessionId)
             return
         }
-        ui = ui.copy(panelOpen = false, screen = Screen.Dsh, dshReady = false, dshError = null)
+        ui = ui.copy(panelOpen = false, screen = Screen.Dsh, dshReady = false, dshError = null, currentSessionId = sessionId)
         if (loaded) {
             // 页面已就绪但换了一个会话：写 localStorage 再 reload
             webView.evaluateJavascript(setCurrentSessionJs(sessionId), null)
@@ -2596,6 +2601,9 @@ data class ShellState(
     val probing: Boolean = false,
     val activeConnId: String? = null,
 
+    /** 最近一次通过通知/工作区切换条打开的会话 id（用于原生工作区条高亮当前工作区）。 */
+    val currentSessionId: String = "",
+
     /** 应用内下载的状态：idle / downloading / ready / failed。 */
     val updatePhase: String = "idle",
     val updateBytes: Long = 0L,
@@ -2673,6 +2681,7 @@ private fun Shell(
     onClosePanel: () -> Unit,
     onClearNotices: () -> Unit,
     onOpenNotice: (String) -> Unit,
+    onSwitchWorkspace: (String) -> Unit,
     onDismissCrash: () -> Unit,
 ) {
     // ★ 返回键按「来的路」退：从设备列表进的添加页、从会话进的设备列表，
@@ -2700,6 +2709,21 @@ private fun Shell(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val stripTotal = StripHeight + statusBarTop
     val showStrip = state.screen == Screen.Dsh
+    val appCtx = androidx.compose.ui.platform.LocalContext.current
+    val widgetSnapshot by androidx.compose.runtime.produceState<WidgetState?>(
+        initialValue = WidgetStateStore.load(appCtx),
+    ) {
+        while (true) {
+            value = WidgetStateStore.load(appCtx)
+            delay(2500L)
+        }
+    }
+    val workspaceItems = widgetSnapshot?.workspaces?.filter { it.sessions.isNotEmpty() } ?: emptyList()
+    val wsStripVisible = showStrip && state.dshReady && workspaceItems.isNotEmpty()
+    val activeWorkspaceId = workspaceItems.firstOrNull { ws ->
+        ws.sessions.any { it.id == state.currentSessionId }
+    }?.id ?: widgetSnapshot?.activeSessions?.firstOrNull()?.workspaceId
+    val topChrome = stripTotal + if (wsStripVisible) WorkspaceStripHeight else 0.dp
 
     Box(Modifier.fillMaxSize()) {
         // DSH 界面（常驻）。顶部让出原生状态条的高度。
@@ -2711,7 +2735,7 @@ private fun Shell(
             factory = { webHost },
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (showStrip) Modifier.padding(top = stripTotal) else Modifier)
+                .then(if (showStrip) Modifier.padding(top = topChrome) else Modifier)
                 // 键盘弹起时把 WebView 整体压上去。DSH 的输入框是 position:fixed;bottom:0，
                 // WebView 不缩它就被压在键盘底下 —— 看不到自己正在打什么。
                 // 用 union（取两侧较大值）而不是两个 padding 相加：键盘弹起时系统同时报
@@ -2801,6 +2825,23 @@ private fun Shell(
                 onVoice = onVoice,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
+
+            // 原生工作区切换条：不用回首页/翻侧栏，横向滑动点一下就能换工作区。
+            if (wsStripVisible) {
+                WorkspaceSwitcherStrip(
+                    workspaces = workspaceItems,
+                    activeWorkspaceId = activeWorkspaceId,
+                    onPick = { wsId ->
+                        val ws = workspaceItems.firstOrNull { it.id == wsId }
+                        val target = widgetSnapshot?.activeFor(wsId)?.firstOrNull()?.id
+                            ?: ws?.sessions?.firstOrNull()?.id
+                        if (target != null) onSwitchWorkspace(target)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = stripTotal),
+                )
+            }
 
             // 通知悬浮窗：锚在右上角，贴着状态条下沿
             if (state.panelOpen) {
