@@ -132,7 +132,15 @@ object SessionWatcher {
     private var resyncJob: Job? = null
 
     /** 事件流当前连着的地址。地址一变就必须重开，见 [start]。 */
+    @Volatile
     private var currentUrl: String? = null
+
+    /** 当前真正连着的入口地址；小组件通道标签以它为准。 */
+    fun activeBaseUrl(): String? = currentUrl
+
+    /** 上次写进常驻通知的通道标签，用来在流状态变化但 summary 没变时也刷新通知。 */
+    @Volatile
+    private var lastChannelLabel: String? = null
 
     /** 给通知显示用的主机名。 */
     private val currentHost: String
@@ -202,7 +210,7 @@ object SessionWatcher {
         fun title(): String = when {
             approvals > 1 -> "$approvals 个操作等你批准"
             approvals == 1 -> "等你批准：${firstApproval?.toolName ?: "一个操作"}"
-            running > 0 -> runningLabel()
+            running > 0 -> "DSH 正在运行（$running 个会话）"
             else -> "DSH 空闲"
         }
 
@@ -221,9 +229,9 @@ object SessionWatcher {
         /** 常驻通知专用：不带「待完成」——待完成属于每条会话的完成通知。 */
         fun detailForForeground(host: String): String = buildString {
             firstApproval?.reason?.takeIf { it.isNotBlank() }?.let { append(it.take(60)) }
-            // 标题已经写着「DSH 1 · second 1」时正文不要再念一遍：
-            // 只有标题被审批占用了，这里才补一句谁在跑。
-            if (approvals > 0 && running > 0) {
+            // 标题是通用状态（DSH 正在运行（N 个会话）/ 审批），正文补上在跑的工作区，
+            // 让用户一眼知道是哪台机器上的哪个工作区在跑。
+            if (running > 0) {
                 if (isNotEmpty()) append(" · ")
                 append(runningLabel())
             }
@@ -295,6 +303,7 @@ object SessionWatcher {
             stop()
         }
         currentUrl = baseUrl
+        lastChannelLabel = null
         // 重新建立事件流/快照基线：换地址或重启后不能拿上一轮的完成状态判差集
         completions.reset()
         visibleSessionIds = null
@@ -368,6 +377,8 @@ object SessionWatcher {
                         _live.value = true
                         _lastError.value = null
                         _mode.value = Mode.Stream
+                        // 通道标签可能从「未连接」变成「已连接…」：通知要立刻更新。
+                        refreshSummary()
                     }
 
                     override fun onApproval(ask: DshApi.ApprovalAsk): Boolean {
@@ -404,6 +415,7 @@ object SessionWatcher {
 
                     override fun onDown(reason: String) {
                         _live.value = false
+                        _mode.value = Mode.Down
                         _lastError.value = buildString {
                             append(reason)
                             val extra = api?.lastCookieInfo
@@ -411,6 +423,7 @@ object SessionWatcher {
                         }
                         ready.complete(false)
                         down.complete(Unit)
+                        refreshSummary()
                     }
                 })
                 // 半开连接交给 OkHttp 的 pingInterval（20s）探测，不再按「应用层没事件」
@@ -443,6 +456,7 @@ object SessionWatcher {
         loop?.cancel()
         loop = null
         currentUrl = null
+        lastChannelLabel = null
         runCatching { stream?.close() }
         stream = null
         api = null
@@ -531,11 +545,16 @@ object SessionWatcher {
                 firstApproval = _approvals.value.firstOrNull(),
             )
         }
-        if (_summary.value == s) return          // 没变就别刷，省电
-        _summary.value = s
         // ★ 通道标签每次现算：服务 onCreate 时闭包下来的 host 会过时 ——
         //   清掉通知后重贴的那条就写着错的通道（bug 1）。
-        NotificationCenter.updateForeground(ctx, WidgetRefresher.channelLabel(ctx), s)
+        val label = WidgetRefresher.channelLabel(ctx)
+        val summaryChanged = _summary.value != s
+        val labelChanged = lastChannelLabel != label
+        if (!summaryChanged && !labelChanged) return // 没变就别刷，省电
+        if (summaryChanged) _summary.value = s
+        lastChannelLabel = label
+        NotificationCenter.updateForeground(ctx, label, s)
+        if (!summaryChanged) return
         // 桌面上放着小组件的话，一起刷新 —— 那是最常被瞟一眼的地方
         DshWidgetProvider.update(ctx, s)
         // 会话版的卡片还要会话列表/上下文/余额，这些只有 widget 端点有；

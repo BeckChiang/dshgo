@@ -105,4 +105,14 @@ class PageInjectTest {
         assertTrue(PageInject.proxyAlreadyPolyfilled("<script data-dsh-pocket-polyfill=\"1\"></script>"))
         assertFalse(PageInject.proxyAlreadyPolyfilled("<html><head></head></html>"))
     }
+
+    @Test
+    fun `注入侧边栏面板固定状态的记忆脚本`() {
+        val js = PageInject.script(Prefs.LAYOUT_AUTO, false)
+        assertTrue("应通过原生桥读写固定状态", js.contains("DshGoSidebar"))
+        assertTrue("应按设备取稳定 id", js.contains("/__dshgo__/info"))
+        assertTrue("应识别取消固定按钮", js.contains("panelUnpin"))
+        assertTrue("应识别侧栏固定按钮", js.contains("pinButton"))
+        assertTrue("应观察面板列表变化", js.contains("MutationObserver"))
+    }
 }

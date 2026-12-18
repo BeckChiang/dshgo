@@ -65,6 +65,7 @@ import java.io.ByteArrayInputStream
 import okhttp3.Request
 import okhttp3.OkHttpClient
 import com.dshgo.app.web.PageInject
+import com.dshgo.app.web.SidebarPrefsBridge
 import com.dshgo.app.data.WebViewCookies
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -780,6 +781,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         }
         // DSH 页面与 dshgo 反代同源，只用自己的 cookie；不收第三方 cookie。
         CookieManager.getInstance().setAcceptThirdPartyCookies(v, false)
+        // 左侧栏面板固定状态按电脑持久化（DSH 自己只存在页面内存里）。
+        // 桥只读写「某台电脑哪些面板被取消固定」的显示名，不暴露任何凭据。
+        v.addJavascriptInterface(SidebarPrefsBridge(prefs), "DshGoSidebar")
 
         v.webViewClient = object : WebViewClient() {
 

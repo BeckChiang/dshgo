@@ -95,6 +95,7 @@ object PageInject {
             append("};")
             append("}")
             append("}catch(e){}")
+            append(SIDEBAR_JS)
             append("})();</script>")
         }
     }
@@ -130,5 +131,77 @@ object PageInject {
     private const val POLYFILL_JS = """
 try{if(self.crypto&&!self.crypto.randomUUID){self.crypto.randomUUID=function(){var b=new Uint8Array(16);self.crypto.getRandomValues(b);b[6]=b[6]&15|64;b[8]=b[8]&63|128;var h='';for(var i=0;i<16;i++){var x=b[i].toString(16);h+=x.length<2?'0'+x:x;if(i===3||i===5||i===7||i===9)h+='-'}return h}}}catch(e){}
 try{if(self.AbortSignal&&!self.AbortSignal.any){self.AbortSignal.any=function(signals){var ctrl=new AbortController(),list=Array.prototype.slice.call(signals||[]),done=false;function stop(s){if(done)return;done=true;try{ctrl.abort(s&&s.reason)}catch(e){ctrl.abort()}}for(var i=0;i<list.length;i++){if(list[i].aborted){stop(list[i]);break}list[i].addEventListener('abort',(function(s){return function(){stop(s)}})(list[i]),{once:true})}return ctrl.signal}}}catch(e){}
+"""
+
+    /**
+     * 侧边栏面板固定状态的记忆逻辑（按电脑存到原生 SharedPreferences）。
+     *
+     * DSH 自己的 pin 状态只存在页面内存里，刷新就回到默认（插件管理固定、其它未固定）。
+     * 这里启动时用 `/__dshgo__/info` 的设备 id 作 key（取不到退回 host），
+     * 读取这台电脑「曾取消固定」的面板显示名，重新点掉对应面板的取消固定按钮；
+     * 点面板或侧栏条目的固定/取消固定按钮时同步增删并落盘。
+     *
+     * 全是防御式查询：页面结构没匹配上就静默跳过，不影响 DSH 本身。
+     * 用 Kotlin 原始字符串书写，JS 里不使用模板字符串，避免 `$` 插值问题。
+     */
+    private const val SIDEBAR_JS = """
+(function(){
+try{
+var B=window.DshGoSidebar;
+if(!B||typeof B.get!=='function'||typeof B.save!=='function')return;
+var norm=function(s){return String(s==null?'':s).replace(/\s+/g,' ').trim();};
+var saved=[];
+var applied={};
+var key='';
+function rowLabel(row){try{var b=row.querySelector('button[class*="panelRow"]');if(!b)return '';return norm((b.getAttribute('aria-label')||'').replace(/^(取消固定|固定|取消|Fixed|Pin)\s*/i,''));}catch(e){return '';}}
+function restore(){
+ try{
+  var rows=document.querySelectorAll('[class*="panelEntry"]');
+  for(var i=0;i<rows.length;i++){
+   var row=rows[i];var label=rowLabel(row);if(!label||saved.indexOf(label)<0)continue;
+   var b=row.querySelector('button[class*="panelUnpin"]');if(!b||applied[label])continue;
+   applied[label]=1;
+   try{b.click();}catch(e){}
+  }
+ }catch(e){}
+}
+function push(){try{B.save(key,saved.join('\n'));}catch(e){}}
+document.addEventListener('click',function(ev){
+ try{
+  var t=ev.target&&ev.target.closest?ev.target:null;if(!t)return;
+  var unpin=t.closest('button[class*="panelUnpin"]');
+  if(unpin){
+   var row=unpin.closest('[class*="panelEntry"]');var label=row?rowLabel(row):'';
+   if(label&&saved.indexOf(label)<0){saved.push(label);push();}
+   return;
+  }
+  var pin=t.closest('button[class*="pinButton"]');
+  if(pin){
+   var entry=pin.closest('[class*="sidebarEntry"]');
+   var title=entry?entry.querySelector('[class*="entryTitle"]'):null;
+   var label2=title?norm(title.textContent):'';
+   if(label2){var idx=saved.indexOf(label2);if(idx>=0){saved.splice(idx,1);push();}}
+  }
+ }catch(e){}
+},true);
+var timer=0;
+function observe(){
+ try{var mo=new MutationObserver(function(){if(timer)return;timer=setTimeout(function(){timer=0;restore();},40);});mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-label']});}catch(e){}
+}
+function boot(){
+ try{
+  fetch('/__dshgo__/info',{credentials:'same-origin'}).then(function(r){return r.ok?r.json():null;}).catch(function(){return null;}).then(function(j){
+   try{
+    var id=(j&&j.deviceId)||'';
+    key=String(id||location.host||'default').replace(/[^A-Za-z0-9_-]/g,'_').slice(0,64)||'default';
+    saved=String(B.get(key)||'').split('\n').map(norm).filter(Boolean);
+    restore();observe();
+   }catch(e){}
+  });
+ }catch(e){}
+}
+if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',boot);}else{boot();}
+}catch(e){}
+})();
 """
 }

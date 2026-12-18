@@ -1,6 +1,6 @@
 {
-  "version": "4.5.1-beck",
+  "version": "4.5.2-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "隧道显示 Tailscale 登录状态；修复事件流 20 秒握手超时误掐健康连接导致频繁退回轮询，并移除 90 秒空闲看门狗；后台会话（mnemon-*）不再弹通知，只提示侧栏可见会话；版本号改用 beck 前一数字（4.5.1-beck）"
+  "notes": "按电脑记住左侧栏插件管理的面板固定设置；常驻通知按实际连接通道显示局域网/隧道，两路都不通时统一提示；标题改为「DSH 正在运行（N 个会话）」，正文列出在跑的工作区"
 }

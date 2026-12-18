@@ -24,6 +24,13 @@ public final class Prefs {
     /** 小组件固定关注的电脑 id；空串表示跟随当前激活的连接。 */
     private static final String KEY_WIDGET_DEVICE = "widget_device_id";
 
+    /** 按电脑保存的「左侧栏未固定面板」显示名列表（换行分隔）。 */
+    private static final String KEY_SIDEBAR_UNPINNED_PREFIX = "sidebar_unpinned_";
+    private static final java.util.regex.Pattern SIDEBAR_DEVICE_ID =
+            java.util.regex.Pattern.compile("[A-Za-z0-9_-]{1,64}");
+    private static final int SIDEBAR_MAX_ITEMS = 100;
+    private static final int SIDEBAR_MAX_LABEL = 80;
+
     /** 界面缩放的取值范围与默认值。 */
     public static final float SCALE_MIN = 0.75f;
     public static final float SCALE_MAX = 1.60f;
@@ -78,6 +85,55 @@ public final class Prefs {
 
     public void setWidgetDeviceId(String id) {
         sp.edit().putString(KEY_WIDGET_DEVICE, id == null ? "" : id).commit();
+    }
+
+    /**
+     * 规范化 JS 桥传来的设备标识；不合法时返回空串（不落盘、不读取）。
+     *
+     * 空串也用于「没有稳定的 deviceId、退回用 host 当 key」时的兜底 —— 桥那头会先把
+     * host 的非字母数字换成下划线，所以正常不会走到这里。
+     */
+    public static String sanitizeSidebarDeviceId(String raw) {
+        if (raw == null) return "";
+        String id = raw.trim();
+        if (id.length() > 64) id = id.substring(0, 64);
+        if (!SIDEBAR_DEVICE_ID.matcher(id).matches()) return "";
+        return id;
+    }
+
+    /**
+     * 规范化侧边栏未固定面板的显示名列表。
+     *
+     * 行分隔、去空、去重、单个最多 80 字、最多 100 项。纯静态方法，方便 JVM 单测。
+     */
+    public static String sanitizeSidebarLabels(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        for (String part : raw.split("\n")) {
+            String v = part.replace("\r", "").trim();
+            if (v.isEmpty()) continue;
+            if (v.length() > SIDEBAR_MAX_LABEL) v = v.substring(0, SIDEBAR_MAX_LABEL);
+            out.add(v);
+            if (out.size() >= SIDEBAR_MAX_ITEMS) break;
+        }
+        return String.join("\n", out);
+    }
+
+    public String sidebarUnpinned(String deviceId) {
+        String id = sanitizeSidebarDeviceId(deviceId);
+        if (id.isEmpty()) return "";
+        return sanitizeSidebarLabels(sp.getString(KEY_SIDEBAR_UNPINNED_PREFIX + id, ""));
+    }
+
+    public void saveSidebarUnpinned(String deviceId, String labels) {
+        String id = sanitizeSidebarDeviceId(deviceId);
+        if (id.isEmpty()) return;
+        String clean = sanitizeSidebarLabels(labels);
+        if (clean.isEmpty()) {
+            sp.edit().remove(KEY_SIDEBAR_UNPINNED_PREFIX + id).commit();
+        } else {
+            sp.edit().putString(KEY_SIDEBAR_UNPINNED_PREFIX + id, clean).commit();
+        }
     }
 
     public String layout() {

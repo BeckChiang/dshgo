@@ -241,28 +241,25 @@ object WidgetRefresher {
      * 通知里「已连接 / 未连接」那一整句 —— 必须是**实际连上的那条通道**。
      *
      * 用户报过：清掉通知后重贴的那条写着「隧道」，其实当时走的是局域网，
-     * 因为老代码在服务创建时就把 host 闭包了。这里每次现算并显式标注
-     * 隧道 / 局域网；连不上时区分「隧道没启动」和「隧道开着但没连上」。
+     * 因为老代码在服务创建时就把 host 闭包了。这里每次现算：
+     * - 事件流活着时以它正在用的地址为准（`SessionWatcher.activeBaseUrl`），
+     *   这样实际走 LAN 就一定显示「局域网」，不会因为隧道进程开着被带偏；
+     * - 没有实时流时回退到小组件最近成功拉取的地址，再退到入口地址；
+     * - 断连只说「局域网和隧道都连不上」，不再把锅甩给「隧道没启动」——
+     *   以前那句在 LAN 只是超时时是错的，用户也看不懂。
      */
     fun channelLabel(ctx: Context): String {
+        val liveBase = SessionWatcher.activeBaseUrl()
+        if (SessionWatcher.live.value && !liveBase.isNullOrBlank()) {
+            return ConnectionLabel.connected(liveBase)
+        }
         val base = lastOkBase.ifBlank {
             ctx.getSharedPreferences("dshgo_widget", android.content.Context.MODE_PRIVATE)
                 .getString("last_ok_base", "").orEmpty()
         }.ifBlank { Prefs(ctx).entryUrl() }
-        val host = base.removePrefix("http://").removePrefix("https://")
-        if (host.isEmpty()) return "已连接 DSH"
-        val ip = host.substringBefore(':')
         val fresh = lastOutcome == Outcome.Ok && System.currentTimeMillis() - lastOkAt < 90_000L
-        val kind = when {
-            ip.startsWith("100.") -> "隧道"
-            Regex("""^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)""").containsMatchIn(ip) -> "局域网"
-            else -> ""
-        }
-        if (fresh) return if (kind.isEmpty()) "已连接 $ip" else "已连接 $ip（$kind）"
-        if (lastOutcome == Outcome.Locked) return "需要解锁"
-        // 连不上了：这里要回答的是「隧道到底起没起」—— 只说「未连接」等于没说。
-        val tun = runCatching { com.dshgo.app.tunnel.TsTunnel.tunUp() }.getOrDefault(false)
-        return if (tun) "未连接 · 隧道已开但没连上" else "未连接 · 隧道没启动"
+        if (fresh && base.isNotBlank()) return ConnectionLabel.connected(base)
+        return ConnectionLabel.disconnected(base, lastOutcome == Outcome.Locked)
     }
 
     fun tick(ctx: Context) {
