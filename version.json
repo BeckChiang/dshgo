@@ -1,6 +1,6 @@
 {
-  "version": "4.5.0-beck.67",
+  "version": "4.5.0-beck.68",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "修复其它 VPN（如 Clash）运行时内嵌 Tailscale 误显示已连接、启停按钮卡死；只认本应用建立的隧道；增加其它 VPN 占用提示"
+  "notes": "修复同一轮回答完成时因宿主 widget 快照 20 秒缓存导致完成通知弹两次的问题；完成通知改为按会话原子去重，并忽略重复/迟到的旧快照"
 }

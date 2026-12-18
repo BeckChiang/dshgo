@@ -51,9 +51,6 @@ object SessionWatcher {
     private const val KEY_LIST = "list"
     private const val MAX_KEPT = 50
 
-    /** 同一会话完成通知的去重窗口：WS 事件和快照差集几乎会同时报同一件事。 */
-    private const val DONE_DEDUPE_MS = 15_000L
-
     private const val RECONNECT_MS = 5_000L
 
     /** 连续失败时的退避上限：太短会把服务器打醒，太长用户看不到更新。 */
@@ -113,22 +110,17 @@ object SessionWatcher {
     private val running = HashSet<String>()
 
     /**
-     * 上一次 widget 快照里「每条会话是否在跑」。
+     * widget 快照基线与完成通知的原子去重（见 [CompletionTracker]）。
      *
-     * 为什么另起一份：`session/list` 只返回**当前工作区**的会话；两个工作区
-     * 同时开着时，另一个工作区跑完的会话根本不在差集里 —— 所以以前只收到
-     * 一个工作区的完成通知（bug 2）。`/__dshgo__/widget/state` 覆盖全部工作区，
-     * 每条会话还自带 title 与「待完成」（bug 3 也要靠它）。
-     * null = 还没有基线，这时不能判「跑完了」，否则一启动就补发一堆通知。
+     * 快照覆盖全部工作区，是跨工作区完成通知的权威来源；WS 事件和轮询只是
+     * 更早的触发器。两者最终都靠同一个 [CompletionTracker.claim] 保证一轮完成
+     * 只弹一条通知。
      */
-    private var snapRunning: Map<String, Boolean>? = null
+    private val completions = CompletionTracker()
 
     /** 最近一次成功快照里的工作区概况（常驻通知按它分行显示在跑数）。 */
     @Volatile
     private var snapSpaces: List<Summary.Space> = emptyList()
-
-    /** 每条会话上次推完成通知的时间，防止两条通路重复弹。 */
-    private val lastDoneAt = HashMap<String, Long>()
 
     /** 校准任务（去抖后用）。 */
     private var resyncJob: Job? = null
@@ -297,6 +289,8 @@ object SessionWatcher {
             stop()
         }
         currentUrl = baseUrl
+        // 重新建立事件流/快照基线：换地址或重启后不能拿上一轮的完成状态判差集
+        completions.reset()
 
         appContext = context.applicationContext
         load()
@@ -467,34 +461,37 @@ object SessionWatcher {
      * 会话跑完会通知，通知正文里也有待完成。
      */
     fun onSnapshot(state: WidgetState) {
-        val prev = synchronized(this) { snapRunning }
         val cur = HashMap<String, Boolean>(32)
         val spaces = ArrayList<Summary.Space>(4)
-        // (会话 id, 工作区名, 这条会话的待完成)
-        val done = ArrayList<Triple<String, String, List<String>>>(2)
         for (ws in state.workspaces) {
             var live = 0
             for (s in ws.sessions) {
                 cur[s.id] = s.isRunning
                 if (s.isRunning) live++
-                if (prev?.get(s.id) == true && !s.isRunning) {
-                    done.add(Triple(s.id, ws.title, s.todo))
-                }
             }
             spaces.add(Summary.Space(ws.title, live, ws.sessionCount))
         }
+        // 同一/更旧的 updatedAt 直接丢弃：宿主 20 秒缓存的重复响应不能把
+        // 「已经跑完」的状态拨回 running=true，也不能触发第二次完成通知。
+        val snap = completions.onSnapshot(state.updatedAt, cur)
+        if (!snap.accepted) return
         synchronized(this) {
-            snapRunning = cur
             snapSpaces = spaces
             for (ws in state.workspaces) for (s in ws.sessions) {
                 if (s.title.isNotBlank()) titles[s.id] = s.title
             }
-            if (lastDoneAt.size > 200) {
-                val now = System.currentTimeMillis()
-                lastDoneAt.entries.removeIf { now - it.value > 600_000L }
-            }
         }
-        for ((id, space, todo) in done) push(id, Kind.Done, null, space = space, todo = todo)
+        for (id in snap.finished) {
+            var space: String? = null
+            var todo: List<String>? = null
+            state.workspaces.forEach { ws ->
+                ws.sessions.firstOrNull { it.id == id }?.let {
+                    space = ws.title
+                    todo = it.todo
+                }
+            }
+            push(id, Kind.Done, null, space = space, todo = todo)
+        }
         refreshSummary()
     }
 
@@ -615,6 +612,9 @@ object SessionWatcher {
             val gone = running.filter { it !in snap.running }
             running.clear()
             running.addAll(snap.running)
+            // 轮询模式没有 WS 的 status=true 事件，靠这里确认「又开跑了」，
+            // 允许这一轮完成时再次通知。
+            snap.running.forEach { completions.markRunning(it) }
             gone
         }
         appContext?.let { ctx -> for (id in finished) hydrateAndPush(ctx, id) }
@@ -631,7 +631,10 @@ object SessionWatcher {
                 val isRunning = args.optBoolean(1, false)
                 val wasRunning = synchronized(this) {
                     if (isRunning) {
-                        running.add(sessionId); true
+                        running.add(sessionId)
+                        // 新一轮开跑：清掉上一轮的完成认领，否则新完成会被误吞。
+                        completions.markRunning(sessionId)
+                        true
                     } else {
                         running.remove(sessionId)
                     }
@@ -674,10 +677,6 @@ object SessionWatcher {
         scope.launch(Dispatchers.IO) {
             val st = runCatching { WidgetRefresher.fetchNow(ctx) }.getOrNull()
             if (st != null) onSnapshot(st)   // 快照差集里若包含这条，它自己会弹
-            val already = synchronized(this@SessionWatcher) {
-                lastDoneAt[sessionId]?.let { System.currentTimeMillis() - it < DONE_DEDUPE_MS }
-            } == true
-            if (already) return@launch
             var space: String? = null
             var todo: List<String>? = null
             st?.workspaces?.forEach { ws ->
@@ -698,12 +697,9 @@ object SessionWatcher {
         todo: List<String>? = null,
     ) {
         val now = System.currentTimeMillis()
-        // 两条通路（WS 事件 / 快照差集）都会报同一件事，15 s 内只弹一条。
-        if (kind == Kind.Done) {
-            val last = synchronized(this) { lastDoneAt[sessionId] }
-            if (last != null && now - last < DONE_DEDUPE_MS) return
-            synchronized(this) { lastDoneAt[sessionId] = now }
-        }
+        // 两条通路（WS 事件 / 快照差集）都会报同一件事：按会话原子认领，
+        // 每轮完成只发一条；只有重新观察到 running=true 才允许下一次通知。
+        if (kind == Kind.Done && !completions.claim(sessionId)) return
         val base = synchronized(this) { titles[sessionId] }
             ?: "会话 ${sessionId.removePrefix("session-").take(8)}"
         // 两个工作区同时用时，「second · xxx」比光一个会话名有用得多
