@@ -120,10 +120,12 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
 
     companion object {
         /**
-         * 读出当前工作区的会话，并把「等审批」的挑出来。
+     * 读出当前选中工作区的全部会话，并把「等审批」的挑出来。
          *
          * 端点对审批只有尽力而为的字段（`approval` / `pendingApproval` / `approvals`），
-         * 拿不到时只按 running 排序，不猜 —— 猜错会比没有橙标更糟。
+     * 拿不到时只按 running 排序，不猜 —— 猜错会比没有橙标更糟。
+     * 列表只跟随鲸鱼旁显示的当前工作区，不再按「最近一小时」过滤：
+     * 用户要看到对应工作区的所有会话；活动汇总由顶部 widget_activity 单独呈现。
          */
         fun load(ctx: Context): List<Row> {
             val state = WidgetStateStore.load(ctx) ?: return emptyList()
@@ -133,38 +135,7 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
             // 快照 8 秒才来一次，于是出现过「绿点立刻变亮、但行还在原位」的割裂：
             // getViewAt 读实时状态、load() 读快照，两处不一致就会这样。
             val live = SessionWatcher.liveRunningIds()
-            val selected = WidgetStateStore.selectedWorkspaceId(ctx)
-            val source = state.sources["activeSessions"]
-            if (source == "ok" || source == "empty") {
-                // 新宿主：默认展示跨工作区的活动汇总；选中某个工作区后只看该区的
-                // 最近一小时活动/运行会话。老宿主没有这份数据才退回工作区会话列表。
-                val allView = WidgetStateStore.isActivityView(ctx, state)
-                val active = (if (allView) state.activeAll() else state.activeFor(selected.orEmpty())).orEmpty()
-                val byId = state.workspaces.flatMap { it.sessions }.associateBy { it.id }
-                val multiWorkspace = state.workspaces.size > 1
-                return active
-                    .map { a ->
-                        val s = byId[a.id]
-                        Row(
-                            id = a.id,
-                            // 跨工作区汇总时标题前带工作区名，一眼看出每条最近活动属于哪里。
-                            title = if (allView && multiWorkspace) "${a.workspaceTitle} · ${a.title}" else a.title,
-                            summary = a.summary ?: s?.summary,
-                            running = a.running || live.contains(a.id),
-                            contextPercent = s?.contextPercent,
-                            alert = s?.pendingApproval == true,
-                            pinned = s?.pinned == true,
-                            lastActiveAt = a.lastActiveAt ?: 0L,
-                        )
-                    }
-                    .sortedWith(
-                        compareByDescending<Row> { it.alert }
-                            .thenByDescending { it.running }
-                            .thenByDescending { it.pinned }
-                            .thenByDescending { it.lastActiveAt },
-                    )
-            }
-            // 老宿主没有 activeSessions：保持原行为，退回展示工作区自带的会话。
+            val selected = WidgetStateStore.currentWorkspaceId(ctx, state)
             val workspace = state.workspace(selected) ?: return emptyList()
             return workspace.sessions
                 .map {

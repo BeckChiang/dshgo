@@ -101,6 +101,18 @@ test('visibleSessionIds 是侧栏可见会话的全集，不受 limit 与后台�
   );
 });
 
+test('allSessions 返回工作区全部有标题会话，不受 sessionLimit 截断', async () => {
+  const records = Array.from({ length: 15 }, (_, i) => record(`s-${i + 1}`, `会话 ${i + 1}`));
+  records.push(record('s-empty-title', ''));
+  const limited = await buildWidgetState(services(records), { sessionLimit: 2 });
+  assert.equal(limited.workspaces[0].sessions.length, 2, '默认仍按 limit 截断');
+  const all = await buildWidgetState(services(records), { sessionLimit: 2, allSessions: true });
+  const ws = all.workspaces[0];
+  assert.equal(ws.sessions.length, 15, 'allSessions 返回全部有标题会话');
+  assert.deepEqual(ws.sessions.map((s) => s.id), records.slice(0, 15).map((r) => r.header.id));
+  assert.equal(ws.sessionCount, 16, 'sessionCount 仍是工作区全部真实会话数');
+});
+
 test('activeSessions 汇总最近一小时有活动的会话，跨工作区且不受每区 limit 限制', async () => {
   const now = Date.now();
   const longSummary = '摘要：' + '甲'.repeat(150);

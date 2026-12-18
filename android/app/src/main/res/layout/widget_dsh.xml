@@ -17,7 +17,7 @@
     android:paddingEnd="12dp"
     android:paddingBottom="7dp">
 
-    <!-- 头部：鲸鱼 + 工作区切换条（点谁切谁） / 右侧刷新 + 余额 -->
+    <!-- 头部：鲸鱼（唯一工作区入口）+ 当前工作区名称 / 右侧刷新 + 余额 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -25,22 +25,21 @@
         android:baselineAligned="false"
         android:orientation="horizontal">
 
-        <!-- 触控区 36dp（图标本身用 padding 缩回 16dp）：控件要大、好点，不误触整卡打开 App。 -->
+        <!-- 触控区 40dp（图标本身用 padding 缩回 18dp）：控件要大、好点，不误触整卡打开 App。 -->
         <ImageView
             android:id="@+id/widget_whale"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:layout_gravity="center_vertical"
-            android:layout_marginEnd="2dp"
+            android:layout_marginEnd="4dp"
             android:contentDescription="@string/widget_workspace_title"
-            android:padding="10dp"
+            android:padding="11dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_whale" />
 
         <!--
           工作区区域：占满「鲸鱼与右侧按钮之间」的剩余宽度。
-          宽度必须用 0dp + weight，不能 wrap_content：工作区变多时一排胶囊会无限撑宽，
-          把右侧的刷新和余额顶出屏幕。这里让工作区自己让位，刷新/余额永远是优先项。
+          只显示当前工作区名称（纯展示，不可点击），切换工作区统一走鲸鱼入口。
         -->
         <LinearLayout
             android:id="@+id/widget_ws_area"
@@ -52,48 +51,33 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <!--
-              工作区切换条：一个工作区一枚胶囊，点谁切谁。
-              注意不能用 HorizontalScrollView —— 它不在 RemoteViews 支持的视图白名单里，
-              放进去会让桌面小组件直接 inflate 失败、整张卡片加载不出来。
-              放不下时由 provider 在条内追加「‹ / ›」翻页胶囊，仍然只用到受支持的 LinearLayout + TextView。
-            -->
-            <LinearLayout
-                android:id="@+id/widget_chips"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_gravity="center_vertical"
-                android:gravity="center_vertical"
-                android:orientation="horizontal" />
-
-            <!-- 兜底：一个工作区都不认识时仍显示一个标题 -->
+            <!-- 鲸鱼旁的工作区名称：显示当前选中的工作区，没有工作区时显示 DSH -->
             <TextView
                 android:id="@+id/widget_workspace"
                 android:layout_width="wrap_content"
-                android:layout_height="36dp"
+                android:layout_height="38dp"
                 android:background="@drawable/widget_pill"
                 android:ellipsize="end"
                 android:gravity="center_vertical"
-                android:maxWidth="132dp"
+                android:maxWidth="156dp"
                 android:paddingStart="11dp"
                 android:paddingEnd="11dp"
                 android:singleLine="true"
                 android:textColor="@color/wg_pill_text"
                 android:textSize="12.5sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
+                android:textStyle="bold" />
         </LinearLayout>
 
         <!-- 手动刷新：点一下强制拉一次快照 -->
-        <!-- 触控区 36dp：以前只有 18dp，手指稍微偏一点就落到整卡点击上直接打开了 App。 -->
+        <!-- 触控区 40dp：以前只有 18dp，手指稍微偏一点就落到整卡点击上直接打开了 App。 -->
         <ImageView
             android:id="@+id/widget_refresh"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
             android:layout_gravity="center_vertical"
             android:layout_marginEnd="4dp"
             android:contentDescription="@string/widget_refresh_desc"
-            android:padding="9dp"
+            android:padding="10dp"
             android:scaleType="centerInside"
             android:src="@drawable/ic_widget_refresh" />
 

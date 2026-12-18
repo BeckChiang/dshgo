@@ -32,7 +32,7 @@ class WorkspaceListService : RemoteViewsService() {
     }
 }
 
-/** 工作区行：名字 + 「N 条会话 / 当前选择」；第一行固定是「活动汇总」。 */
+/** 工作区行：名字 + 「N 条会话 / 当前选择」；只列真实工作区，由鲸鱼入口打开。 */
 class WorkspaceFactory(
     private val ctx: Context,
     private val appWidgetId: Int,
@@ -51,42 +51,19 @@ class WorkspaceFactory(
 
     override fun onDataSetChanged() {
         val state = WidgetStateStore.load(ctx)
-        val selected = WidgetStateStore.selectedWorkspaceId(ctx)
-        val source = state?.sources?.get("activeSessions")
-        val hasActive = state != null && (source == "ok" || source == "empty")
-        val activitySelected = state != null && hasActive && WidgetStateStore.isActivityView(ctx, state)
-        val live = SessionWatcher.liveRunningIds()
-        val counts = if (hasActive) {
-            state!!.workspaces.associate { it.id to (state.activeFor(it.id)?.size ?: 0) }
-        } else null
-        items = buildList {
-            if (state != null && hasActive) {
-                val active = state.activeAll().orEmpty()
-                val running = active.count { it.running || live.contains(it.id) }
-                val base = when {
-                    active.isEmpty() -> ctx.getString(R.string.widget_activity_empty)
-                    running > 0 -> ctx.getString(R.string.widget_activity_meta_running, active.size, running)
-                    else -> ctx.getString(R.string.widget_activity_meta, active.size)
-                }
-                add(
-                    Item(
-                        id = WidgetStateStore.ACTIVITY_ID,
-                        title = ctx.getString(R.string.widget_activity_title),
-                        meta = base + if (activitySelected) " · 当前" else "",
-                        selected = activitySelected,
-                    ),
-                )
+        if (state == null) {
+            items = emptyList()
+            return
+        }
+        val selected = WidgetStateStore.currentWorkspaceId(ctx, state)
+        items = state.workspaces.map { ws ->
+            val count = ws.sessionCount.coerceAtLeast(ws.sessions.size)
+            val meta = if (ws.id == selected) {
+                ctx.getString(R.string.widget_ws_meta_selected, count)
+            } else {
+                ctx.getString(R.string.widget_ws_meta, count)
             }
-            state?.workspaces?.forEach { ws ->
-                val count = counts?.get(ws.id) ?: ws.sessions.size
-                val meta = when {
-                    counts != null && ws.id == selected -> ctx.getString(R.string.widget_ws_meta_selected_recent, count)
-                    counts != null -> ctx.getString(R.string.widget_ws_meta_recent, count)
-                    ws.id == selected -> ctx.getString(R.string.widget_ws_meta_selected, count)
-                    else -> ctx.getString(R.string.widget_ws_meta, count)
-                }
-                add(Item(ws.id, ws.title.ifBlank { ws.id }, meta, ws.id == selected && !activitySelected))
-            }
+            Item(ws.id, ws.title.ifBlank { ws.id }, meta, ws.id == selected)
         }
     }
 
@@ -102,7 +79,6 @@ class WorkspaceFactory(
         views.setTextViewText(R.id.widget_ws_row_name, item.title)
         views.setTextViewText(R.id.widget_ws_row_meta, item.meta)
         // 点一行 → 由 provider 的模板 PendingIntent 接住，把 id 与实例号带回去。
-        // 活动汇总行的 id 是伪工作区 ACTIVITY_ID，provider 会把它存成当前视图。
         val fill = Intent()
             .putExtra(DshWidgetProvider.EXTRA_WORKSPACE_ID, item.id)
             .putExtra(WorkspaceListService.EXTRA_APPWIDGET_ID, appWidgetId)

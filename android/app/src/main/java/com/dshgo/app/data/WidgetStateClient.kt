@@ -29,8 +29,12 @@ object WidgetStateClient {
 
     private const val PATH = "/__dshgo__/widget/state"
 
-    /** 拉多少条会话：小组件每个工作区最多显示 5 条，留一点余量即可，别让宿主白读投影。 */
-    private const val SESSION_LIMIT = 8
+    /**
+     * 小组件要显示当前工作区的**全部**会话，不再每区截 5 条。
+     * 服务端支持 `sessions=all`（列表可滚动，按工作区取全部有标题会话）；
+     * 旧宿主不认这个值时会退回默认上限，不会报错。
+     */
+    private const val SESSIONS_QUERY = "sessions=all"
 
     /**
      * 小组件场景要能等到慢的那一次：宿主侧小组件端点要按会话逐条读投影，
@@ -44,8 +48,8 @@ object WidgetStateClient {
         OkHttpClient.Builder()
             .cookieJar(WebViewCookies)
             .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .callTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(45, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -197,7 +201,7 @@ object WidgetStateClient {
     /** 单条地址的抓取 + 解锁重试。 */
     private suspend fun fetchOne(ctx: Context, base: String, fresh: Boolean = false): Result = withContext(Dispatchers.IO) {
         try {
-            val url = "$base$PATH?sessions=$SESSION_LIMIT" + if (fresh) "&fresh=1" else ""
+            val url = "$base$PATH?$SESSIONS_QUERY" + if (fresh) "&fresh=1" else ""
             var (code, body) = get(ctx, url)
             // 未解锁：401 + {"error":{"code":"locked"},"needAuth":true}。
             // 复用 App 里已保存的访问密码解锁一次再重试；拿不到密码就算 locked。

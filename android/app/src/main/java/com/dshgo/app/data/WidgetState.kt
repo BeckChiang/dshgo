@@ -310,32 +310,10 @@ object WidgetStateStore {
     private const val KEY_SAVED_AT = "saved_at"
     private const val KEY_WORKSPACE = "workspace_id"
     private const val KEY_PAGE_PREFIX = "page_"
-    private const val KEY_CHIP_START_PREFIX = "chip_start_"
 
     /** 两页的名字：会话列表 / 工作区选择。 */
     const val PAGE_SESSIONS = "sessions"
     const val PAGE_WORKSPACES = "workspaces"
-
-    /** 会话页的伪工作区 id：展示跨工作区近一小时活动汇总；真实工作区 id 不会用这个前缀。 */
-    const val ACTIVITY_ID = "__activity__"
-
-    /**
-     * 新宿主（带跨工作区 activeSessions 数据）默认先看活动汇总，而不是第一个工作区。
-     * 4.5.6 升级后做一次性迁移：老用户即使之前选过某个工作区，也先落到「活动汇总」，
-     * 之后仍可自由切到任何工作区（迁移标记落盘后不再强制）。
-     */
-    fun isActivityView(ctx: Context, state: WidgetState): Boolean {
-        if (state.sources["activeSessions"] !in setOf("ok", "empty")) return false
-        val prefs = sp(ctx)
-        if (!prefs.getBoolean("activity_default_456", false)) {
-            prefs.edit()
-                .putBoolean("activity_default_456", true)
-                .putString(KEY_WORKSPACE, ACTIVITY_ID)
-                .apply()
-        }
-        val selected = selectedWorkspaceId(ctx)
-        return selected == null || selected == ACTIVITY_ID || state.workspaces.none { it.id == selected }
-    }
 
     private fun sp(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -456,18 +434,6 @@ object WidgetStateStore {
         sp(ctx).edit().remove(KEY_PAGE_PREFIX + appWidgetId).commit()
     }
 
-    /** 工作区胶囊翻页窗口的起点（按组件实例存）；-1 表示还没翻过页。 */
-    fun chipStart(ctx: Context, appWidgetId: Int): Int =
-        sp(ctx).getInt(KEY_CHIP_START_PREFIX + appWidgetId, -1)
-
-    fun setChipStart(ctx: Context, appWidgetId: Int, start: Int) {
-        sp(ctx).edit().putInt(KEY_CHIP_START_PREFIX + appWidgetId, start).commit()
-    }
-
-    fun clearChipStart(ctx: Context, appWidgetId: Int) {
-        sp(ctx).edit().remove(KEY_CHIP_START_PREFIX + appWidgetId).commit()
-    }
-
     fun selectedWorkspaceId(ctx: Context): String? =
         sp(ctx).getString(KEY_WORKSPACE, null)?.ifBlank { null }
 
@@ -476,19 +442,14 @@ object WidgetStateStore {
     }
 
     /**
-     * 切到下一个工作区并返回它。
-     *
-     * 选中项按 id 存（不是下标）：工作区增删之后下标会错位，
-     * 而 id 不会 —— 用户选的那个工作区下次还认得出来。
+     * 当前生效的工作区 id：优先用户选中的；未选、被删或旧版本遗留的「活动汇总」
+     * 伪 id 一律回落到第一个工作区。小组件列表、工作区页和头部标题共用它，
+     * 保证「鲸鱼旁显示的名字」与「下面列出的会话」始终是同一个工作区。
      */
-    fun cycleWorkspace(ctx: Context, state: WidgetState): WidgetState.Workspace? {
-        val list = state.workspaces
-        if (list.isEmpty()) return null
-        val current = selectedWorkspaceId(ctx)
-        val idx = list.indexOfFirst { it.id == current }.coerceAtLeast(0)
-        val next = list[(idx + 1) % list.size]
-        setSelectedWorkspaceId(ctx, next.id)
-        return next
+    fun currentWorkspaceId(ctx: Context, state: WidgetState): String? {
+        val selected = selectedWorkspaceId(ctx)
+        return state.workspaces.firstOrNull { it.id == selected }?.id
+            ?: state.workspaces.firstOrNull()?.id
     }
 
 
