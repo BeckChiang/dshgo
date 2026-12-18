@@ -55,7 +55,6 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -1666,70 +1665,6 @@ fun DshLoadingOverlay(
 // ---------------------------------------------------------------------------
 // 顶部状态条
 // ---------------------------------------------------------------------------
-
-/** 原生工作区切换条高度（只放在 [DshStatusStrip] 下面，DSH 就绪且拿到工作区时显示）。 */
-val WorkspaceStripHeight = 40.dp
-
-/**
- * 原生工作区切换条：不用回到会话列表，一眼看到所有工作区，点一下直接进目标工作区的
- * 最近活动会话。DSH 前端没有 URL 路由，切换工作区最稳的方式是打开该工作区的一条会话
- * （写 localStorage 的 dsh.sessions.current 再 reload，和通知点进来走同一条路径）。
- */
-@Composable
-fun WorkspaceSwitcherStrip(
-    workspaces: List<com.dshgo.app.data.WidgetState.Workspace>,
-    activeWorkspaceId: String?,
-    onPick: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val scroll = rememberScrollState()
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(WorkspaceStripHeight)
-                .horizontalScroll(scroll)
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            workspaces.forEach { ws ->
-                val selected = ws.id == activeWorkspaceId
-                Surface(
-                    shape = RoundedCornerShape(9.dp),
-                    color = if (selected) softAccent(0.20f) else MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.clickable { onPick(ws.id) },
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (selected) {
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(DshColor.Running),
-                            )
-                            Spacer(Modifier.width(5.dp))
-                        }
-                        Text(
-                            ws.title.ifBlank { "未命名工作区" },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (selected) DshColor.Accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 150.dp),
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 /**
  * DSH 界面顶部的原生状态条（44dp）。

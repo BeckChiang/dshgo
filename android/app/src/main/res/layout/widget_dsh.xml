@@ -49,21 +49,19 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <!-- 工作区切换条：一个工作区一枚胶囊，横向可滑动，点谁切谁 -->
-            <HorizontalScrollView
-                android:id="@+id/widget_chips_scroll"
+            <!--
+              工作区切换条：一个工作区一枚胶囊，点谁切谁。
+              注意不能用 HorizontalScrollView —— 它不在 RemoteViews 支持的视图白名单里，
+              放进去会让桌面小组件直接 inflate 失败、整张卡片加载不出来。
+              放不下时由 provider 在条内追加「‹ / ›」翻页胶囊，仍然只用到受支持的 LinearLayout + TextView。
+            -->
+            <LinearLayout
+                android:id="@+id/widget_chips"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_gravity="center_vertical"
-                android:scrollbars="none">
-
-                <LinearLayout
-                    android:id="@+id/widget_chips"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal" />
-            </HorizontalScrollView>
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
 
             <!-- 兜底：一个工作区都不认识时仍显示一个标题 -->
             <TextView

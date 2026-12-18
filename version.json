@@ -1,6 +1,6 @@
 {
-  "version": "4.5.4-beck",
+  "version": "4.5.5-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "小组件遇到桌面端短暂 502 自动重试并保持已连接最长 45 秒；新增原生工作区切换条；常驻通知只显示连接状态；未连接时通知标题为「DSH 未连接」；完成通知显示更完整的答复摘要；小组件/通知聚焦最近一小时活动或正在运行的会话并显示工作区名"
+  "notes": "修复桌面小组件无法加载（移除 RemoteViews 不支持的 HorizontalScrollView）；工作区切换只做在桌面小组件头部：放得下全部平铺、放不下用 ‹ › 翻页，点工作区胶囊直接切换，App 内不加切换条；保留 502 重试、通知与活动会话优化"
 }

@@ -85,6 +85,22 @@ class DshWidgetProvider : AppWidgetProvider() {
             }
             return
         }
+        // 胶囊放不下时头部只显示其中一段，点「‹ / ›」把窗口前后移一格；
+        // 只翻胶囊窗口，不改当前选中的工作区（不盲切）。
+        if (intent.action == ACTION_SHIFT_CHIPS) {
+            val id = intent.getIntExtra(EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+            val dir = intent.getIntExtra(EXTRA_DIRECTION, 0)
+            val state = WidgetStateStore.load(ctx)
+            if (id != AppWidgetManager.INVALID_APPWIDGET_ID && state != null && state.workspaces.isNotEmpty() && dir != 0) {
+                val n = state.workspaces.size
+                val selectedIdx = state.workspaces.indexOfFirst { it.id == WidgetStateStore.selectedWorkspaceId(ctx) }
+                val stored = WidgetStateStore.chipStart(ctx, id)
+                val start = (if (stored in 0 until n) stored else selectedIdx.coerceAtLeast(0))
+                WidgetStateStore.setChipStart(ctx, id, (start + dir).coerceIn(0, n - 1))
+                pushAll(ctx, SessionWatcher.summary.value, state)
+            }
+            return
+        }
         // 翻页：会话页 ↔ 工作区页。点「+N」或「返回」都走这里。
         if (intent.action == ACTION_SWITCH_PAGE) {
             val id = intent.getIntExtra(EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
@@ -114,7 +130,10 @@ class DshWidgetProvider : AppWidgetProvider() {
 
     override fun onDeleted(ctx: Context, appWidgetIds: IntArray) {
         // 实例被删掉后清掉它的翻页状态，避免 id 复用后一放上桌面就停在工作区页。
-        appWidgetIds.forEach { WidgetStateStore.clearPage(ctx, it) }
+        appWidgetIds.forEach {
+            WidgetStateStore.clearPage(ctx, it)
+            WidgetStateStore.clearChipStart(ctx, it)
+        }
         super.onDeleted(ctx, appWidgetIds)
     }
 
@@ -126,8 +145,14 @@ class DshWidgetProvider : AppWidgetProvider() {
         /** 自定义广播：切到指定工作区（点胶囊）。 */
         const val ACTION_SELECT_WORKSPACE = "com.dshgo.app.WIDGET_SELECT_WORKSPACE"
 
+        /** 自定义广播：胶囊放不下时前后翻一页（不改变选中的工作区）。 */
+        const val ACTION_SHIFT_CHIPS = "com.dshgo.app.WIDGET_SHIFT_CHIPS"
+
         /** 工作区 id 的 extra 名。 */
         const val EXTRA_WORKSPACE_ID = "workspace_id"
+
+        /** 胶囊翻页方向：+1 向后、-1 向前。 */
+        const val EXTRA_DIRECTION = "direction"
 
         /** 翻页：`sessions` ↔ `workspaces`。 */
         const val ACTION_SWITCH_PAGE = "com.dshgo.app.WIDGET_SWITCH_PAGE"
@@ -141,8 +166,11 @@ class DshWidgetProvider : AppWidgetProvider() {
         /** 集合视图点击时回传的组件实例号，多实例下各自翻页互不影响。 */
         const val EXTRA_APPWIDGET_ID = "appwidget_id"
 
-        /** 头部最多并排几枚工作区胶囊；放不下或超过时收成当前工作区胶囊，点开选择页。 */
-        private const val MAX_CHIPS = 3
+        /** 胶囊翻页箭头「‹ / ›」单枚宽度（dp，含文字与左右内边距），与 widget_chip.xml 对齐估算。 */
+        private const val ARROW_CHIP_DP = 29f
+
+        /** 全部平铺时最多几枚胶囊（避免一堆极短标题挤成马赛克，超过就翻页）。 */
+        private const val MAX_FLAT_CHIPS = 8
 
         /** 头部固定占位（dp）：左右内边距 28 + 鲸鱼 16+7 + 刷新 18+8 + 工作区区域右间距 4。 */
         private const val HEADER_FIXED_DP = 81f
@@ -207,12 +235,12 @@ class DshWidgetProvider : AppWidgetProvider() {
             val workspace = state?.workspace(WidgetStateStore.selectedWorkspaceId(ctx))
             val currentWorkspace = workspace ?: workspaces.firstOrNull()
 
-            // 工作区切换：胶囊条放进横向滚动容器后，工作区再多也能一个工作区一枚胶囊、
-            // 点谁切谁，不用再「点当前工作区 → 翻到选择页 → 再点目标」两步走；
-            // 鲸鱼图标仍保留为完整选择页入口。刷新与余额不参与滚动，始终可见。
+            // 工作区切换：RemoteViews 不支持 HorizontalScrollView，所以全宽胶囊条能放下就全部平铺、
+            // 点谁切谁；放不下时只显示一段，条内追加「‹ / ›」翻页胶囊（仍是 LinearLayout + TextView），
+            // 翻页不改变当前选中的工作区；鲸鱼图标保留为完整选择页入口。
             removeAllViews(R.id.widget_chips)
             if (workspaces.isEmpty()) {
-                setViewVisibility(R.id.widget_chips_scroll, View.GONE)
+                setViewVisibility(R.id.widget_chips, View.GONE)
                 setViewVisibility(R.id.widget_workspace, View.VISIBLE)
                 setTextViewText(R.id.widget_workspace, currentWorkspace?.title ?: "DSH")
                 setOnClickPendingIntent(
@@ -220,26 +248,50 @@ class DshWidgetProvider : AppWidgetProvider() {
                     appTap(ctx, MainActivity.ACTION_RECENT_SESSION, 1),
                 )
             } else {
-                setViewVisibility(R.id.widget_chips_scroll, View.VISIBLE)
+                setViewVisibility(R.id.widget_chips, View.VISIBLE)
                 setViewVisibility(R.id.widget_workspace, View.GONE)
-                workspaces.forEachIndexed { index, ws ->
-                    val chip = RemoteViews(ctx.packageName, R.layout.widget_chip)
-                    val selected = ws.id == currentWorkspace?.id
-                    chip.setTextViewText(R.id.widget_chip_text, ws.title)
-                    chip.setInt(
-                        R.id.widget_chip_text,
-                        "setBackgroundResource",
-                        if (selected) R.drawable.widget_pill else R.drawable.widget_chip_plain,
-                    )
-                    chip.setTextColor(
-                        R.id.widget_chip_text,
-                        ctx.getColor(if (selected) R.color.wg_pill_text else R.color.wg_chip_text),
-                    )
-                    chip.setOnClickPendingIntent(
-                        R.id.widget_chip_text,
-                        selectWorkspace(ctx, ws.id, 30 + index),
-                    )
-                    addView(R.id.widget_chips, chip)
+                val areaDp = workspaceAreaWidthDp(ctx, appWidgetId) -
+                    (if (showBalance) balanceWidthDp(ctx, balanceText) else 0f)
+                val n = workspaces.size
+                val allWidthDp = workspaces.sumOf { workspaceChipWidthDp(ctx, it.title).toDouble() }.toFloat()
+                if (allWidthDp <= areaDp && n <= MAX_FLAT_CHIPS) {
+                    // 放得下：全部平铺，一枚胶囊一个工作区，直接点直接切。
+                    workspaces.forEachIndexed { index, ws ->
+                        addView(R.id.widget_chips, chip(ctx, ws, ws.id == currentWorkspace?.id, selectWorkspace(ctx, ws.id, 30 + index)))
+                    }
+                } else {
+                    // 放不下：只展示从 start 开始、宽度放得下的连续一段，两侧缺的用箭头翻页。
+                    val selectedIdx = workspaces.indexOfFirst { it.id == currentWorkspace?.id }.coerceAtLeast(0)
+                    val stored = WidgetStateStore.chipStart(ctx, appWidgetId)
+                    val start = (if (stored in 0 until n) stored else selectedIdx).coerceIn(0, n - 1)
+                    val hasLeft = start > 0
+                    val arrowReserve = (if (hasLeft) ARROW_CHIP_DP else 0f) + ARROW_CHIP_DP
+                    val chipSpace = (areaDp - arrowReserve).coerceAtLeast(ARROW_CHIP_DP)
+                    val visible = ArrayList<Int>()
+                    var used = 0f
+                    for (i in start until n) {
+                        val w = workspaceChipWidthDp(ctx, workspaces[i].title)
+                        if (visible.isNotEmpty() && used + w > chipSpace) break
+                        visible.add(i)
+                        used += w
+                    }
+                    val hasRight = visible.last() < n - 1
+                    if (hasLeft) {
+                        addView(
+                            R.id.widget_chips,
+                            arrowChip(ctx, "‹", shiftChips(ctx, appWidgetId, -1)),
+                        )
+                    }
+                    visible.forEach { i ->
+                        val ws = workspaces[i]
+                        addView(R.id.widget_chips, chip(ctx, ws, ws.id == currentWorkspace?.id, selectWorkspace(ctx, ws.id, 30 + i)))
+                    }
+                    if (hasRight) {
+                        addView(
+                            R.id.widget_chips,
+                            arrowChip(ctx, "›", shiftChips(ctx, appWidgetId, +1)),
+                        )
+                    }
                 }
             }
             setOnClickPendingIntent(
@@ -264,7 +316,7 @@ class DshWidgetProvider : AppWidgetProvider() {
                 if (onWorkspaces) View.VISIBLE else View.GONE,
             )
             // 工作区页不显示胶囊条：这一页本身就是选择器，再叠一排胶囊只会让人点错。
-            if (onWorkspaces) setViewVisibility(R.id.widget_chips_scroll, View.GONE)
+            if (onWorkspaces) setViewVisibility(R.id.widget_chips, View.GONE)
             // 鲸鱼图标兼作「工作区菜单」入口：胶囊放得下时直接点胶囊，放不下时点这里。
             setOnClickPendingIntent(
                 R.id.widget_whale,
@@ -382,6 +434,48 @@ class DshWidgetProvider : AppWidgetProvider() {
             paint.textSize = 12f * dm.scaledDensity
             val textDp = (paint.measureText(label) / dm.density).coerceAtMost(CHIP_TEXT_MAX_DP)
             return textDp + CHIP_PADDING_DP + CHIP_MARGIN_DP + 2f
+        }
+
+        /** 一枚工作区胶囊（RemoteViews 只支持有限的布局，这里用 TextView + widget_chip 布局）。 */
+        private fun chip(
+            ctx: Context,
+            ws: WidgetState.Workspace,
+            selected: Boolean,
+            tap: PendingIntent,
+        ): RemoteViews = RemoteViews(ctx.packageName, R.layout.widget_chip).apply {
+            setTextViewText(R.id.widget_chip_text, ws.title.ifBlank { ws.id })
+            setInt(
+                R.id.widget_chip_text,
+                "setBackgroundResource",
+                if (selected) R.drawable.widget_pill else R.drawable.widget_chip_plain,
+            )
+            setTextColor(
+                R.id.widget_chip_text,
+                ctx.getColor(if (selected) R.color.wg_pill_text else R.color.wg_chip_text),
+            )
+            setOnClickPendingIntent(R.id.widget_chip_text, tap)
+        }
+
+        private fun arrowChip(ctx: Context, symbol: String, tap: PendingIntent): RemoteViews =
+            RemoteViews(ctx.packageName, R.layout.widget_chip).apply {
+                setTextViewText(R.id.widget_chip_text, symbol)
+                setInt(R.id.widget_chip_text, "setBackgroundResource", R.drawable.widget_chip_plain)
+                setTextColor(R.id.widget_chip_text, ctx.getColor(R.color.wg_chip_text))
+                setOnClickPendingIntent(R.id.widget_chip_text, tap)
+            }
+
+        private fun shiftChips(ctx: Context, appWidgetId: Int, direction: Int): PendingIntent {
+            val i = Intent(ctx, DshWidgetProvider::class.java)
+                .setAction(ACTION_SHIFT_CHIPS)
+                .setData(Uri.parse("dshgo://shift/$appWidgetId/$direction"))
+                .putExtra(EXTRA_APPWIDGET_ID, appWidgetId)
+                .putExtra(EXTRA_DIRECTION, direction)
+            return PendingIntent.getBroadcast(
+                ctx,
+                91,
+                i,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
         }
 
         /** 余额为 15sp 粗体；预留 2dp 余量防止字体度量把最后一个字符裁掉。 */

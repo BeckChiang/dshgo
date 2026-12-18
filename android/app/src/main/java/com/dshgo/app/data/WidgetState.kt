@@ -303,6 +303,7 @@ object WidgetStateStore {
     private const val KEY_SAVED_AT = "saved_at"
     private const val KEY_WORKSPACE = "workspace_id"
     private const val KEY_PAGE_PREFIX = "page_"
+    private const val KEY_CHIP_START_PREFIX = "chip_start_"
 
     /** 两页的名字：会话列表 / 工作区选择。 */
     const val PAGE_SESSIONS = "sessions"
@@ -421,6 +422,18 @@ object WidgetStateStore {
 
     fun clearPage(ctx: Context, appWidgetId: Int) {
         sp(ctx).edit().remove(KEY_PAGE_PREFIX + appWidgetId).commit()
+    }
+
+    /** 工作区胶囊翻页窗口的起点（按组件实例存）；-1 表示还没翻过页。 */
+    fun chipStart(ctx: Context, appWidgetId: Int): Int =
+        sp(ctx).getInt(KEY_CHIP_START_PREFIX + appWidgetId, -1)
+
+    fun setChipStart(ctx: Context, appWidgetId: Int, start: Int) {
+        sp(ctx).edit().putInt(KEY_CHIP_START_PREFIX + appWidgetId, start).commit()
+    }
+
+    fun clearChipStart(ctx: Context, appWidgetId: Int) {
+        sp(ctx).edit().remove(KEY_CHIP_START_PREFIX + appWidgetId).commit()
     }
 
     fun selectedWorkspaceId(ctx: Context): String? =
