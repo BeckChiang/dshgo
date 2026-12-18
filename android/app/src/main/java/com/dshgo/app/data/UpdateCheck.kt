@@ -235,9 +235,12 @@ object UpdateCheck {
      */
     internal fun tagToVersion(tag: String): String? {
         val t = tag.trim()
-        // 1) 现在的发版形状：v4.5.0-beck.32 —— 后缀是版本的一部分，必须留着。
-        Regex("""(?:^|[-_])v?(\d+(?:\.\d+)+)-beck\.(\d+)$""").find(t)?.let {
-            return "${it.groupValues[1]}-beck.${it.groupValues[2]}"
+        // 1) 发版形状：新的 v4.5.1-beck（beck 前面的数字记版本），
+        //    以及历史标签 v4.5.0-beck.32 —— 后缀是版本的一部分，必须留着。
+        Regex("""(?:^|[-_])v?(\d+(?:\.\d+)+)-beck(?:\.(\d+))?$""").find(t)?.let {
+            val seq = it.groupValues[2]
+            return if (seq.isEmpty()) "${it.groupValues[1]}-beck"
+            else "${it.groupValues[1]}-beck.$seq"
         }
         // 2) 老形状：版本号出现在任意位置（release-1.2.3-final）。
         Regex("""(\d+(?:\.\d+)+)""").find(t)?.let { return it.groupValues[1] }

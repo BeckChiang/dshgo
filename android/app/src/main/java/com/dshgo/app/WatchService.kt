@@ -89,6 +89,7 @@ class WatchService : Service() {
                     // 这里立刻补一次自动拉起，别等 15 s 那一拍。
                     runCatching { TsTunnel.autostart(this@WatchService) }
                     runCatching { TsTunnel.ensureTunnel(this@WatchService) }
+                    runCatching { SessionWatcher.onNetworkAvailable() }
                     com.dshgo.app.data.EventLog.event(this@WatchService, "net", "default network changed")
                     runCatching { WidgetRefresher.refresh(this@WatchService, force = true) }
                 }

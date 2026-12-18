@@ -12,7 +12,11 @@ import org.json.JSONObject
  * 只有真实对话。服务端 2.1.5 起会过滤；插件更新要重启 DSH 才生效，App 这边再
  * 兜一层，哪边没更新列表都不会被这些行铺满。
  */
-private val INTERNAL_SESSION_PREFIXES = listOf("mnemon-review-v1-", "mnemon-run-v1-")
+private val INTERNAL_SESSION_PREFIXES = listOf(
+    "mnemon-review-owner-v1-",
+    "mnemon-review-v1-",
+    "mnemon-run-v1-",
+)
 
 internal fun isInternalSession(id: String): Boolean =
     INTERNAL_SESSION_PREFIXES.any { id.startsWith(it) }
@@ -34,6 +38,8 @@ data class WidgetState(
     val updatedAt: String?,
     /** 高峰/低峰小字，例如「低峰 · 00:30–08:30 · 5 折」；没有就隐藏。 */
     val pricingLabel: String? = null,
+    /** 侧栏可见会话的全集（服务端过滤后台/子代理/归档后给出）；通知只对这些会话弹出。 */
+    val visibleSessionIds: Set<String> = emptySet(),
 ) {
 
     data class Workspace(
@@ -140,7 +146,30 @@ data class WidgetState(
                 sources = sources,
                 updatedAt = root.optString("updatedAt").ifBlank { null },
                 pricingLabel = root.optString("pricingLabel").ifBlank { null },
+                visibleSessionIds = visibleSessionIds(root, workspaces),
             )
+        }
+
+        /**
+         * 侧栏可见会话集合。
+         *
+         * 新宿主会直接带 `visibleSessionIds`（不受每工作区 5 条展示上限影响）；
+         * 老宿主没有这个字段时退回当前返回的会话列表，至少不比以前更宽。
+         */
+        private fun visibleSessionIds(root: JSONObject, workspaces: List<Workspace>): Set<String> {
+            val out = HashSet<String>()
+            val arr = root.optJSONArray("visibleSessionIds")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val id = arr.optString(i)
+                    if (id.isNotBlank() && !isInternalSession(id)) out.add(id)
+                }
+                return out
+            }
+            workspaces.forEach { ws -> ws.sessions.forEach { s ->
+                if (!isInternalSession(s.id)) out.add(s.id)
+            } }
+            return out
         }
 
         private fun sessions(arr: JSONArray?): List<Session> {
@@ -261,6 +290,9 @@ object WidgetStateStore {
     private fun toJson(s: WidgetState): JSONObject = JSONObject().apply {
         put("updatedAt", s.updatedAt ?: JSONObject.NULL)
         put("pricingLabel", s.pricingLabel ?: JSONObject.NULL)
+        put("visibleSessionIds", JSONArray().apply {
+            s.visibleSessionIds.forEach { put(it) }
+        })
         put("balance", s.balance?.let {
             JSONObject().put("amount", it.amount).put("currency", it.currency)
         } ?: JSONObject.NULL)

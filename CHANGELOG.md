@@ -3,10 +3,16 @@
 插件（`@xiazhi88/dshgo`）与 App（`Fnh Go`）**各自独立编号**：
 
 - 插件版本 = 本文件与 `package.json` 的 `version`，只跟宿主侧代码走；
-- App 版本 = `4.5.0-beck.N`，只跟 Android 侧代码走。
+- App 版本 = `4.5.x-beck`（2026-12-18 起不再在 beck 后追加 `.N`，历史版本 `4.5.0-beck.N` 仍可比较），只跟 Android 侧代码走。
 
 两者互不约束：插件改了不一定要出 App，App 改了也不一定要动插件。
 App 在设备列表/设备详情里显示的 `vX.Y.Z` 就是这里读到的插件版本（`/__dshgo__/info` 的 `version`）。
+
+## 2.1.8 — 2026-12-18
+
+- 内部会话前缀补上 `mnemon-review-owner-v1-`：本机实测该族后台会话有 100+ 条，此前只挡了 `mnemon-review-v1-` 和 `mnemon-run-v1-`。
+- `/__dshgo__/widget/state` 新增 `visibleSessionIds`：过滤子代理、预置、已归档和插件后台会话后，返回全部侧栏可见会话 id（不受每工作区 5 条展示上限与「有标题」截断影响）。
+- 配套 App **4.5.1-beck**：完成/出错通知只对 `visibleSessionIds` 里的活动会话弹出；老 App 忽略该字段不受影响。
 
 ## 2.1.7 — 2026-11-23
 

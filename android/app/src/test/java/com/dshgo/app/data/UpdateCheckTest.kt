@@ -64,6 +64,17 @@ class UpdateCheckTest {
     }
 
     @Test
+    fun `beck 后面的序号已废弃，改用前面的数字记版本`() {
+        // 新命名：4.5.1-beck 比历史 4.5.0-beck.68 新；不再追加 .69。
+        assertEquals("4.5.1-beck", UpdateCheck.tagToVersion("v4.5.1-beck"))
+        assertEquals("4.5.1-beck", UpdateCheck.tagToVersion("4.5.1-beck"))
+        assertTrue(UpdateCheck.isNewer("4.5.1-beck", "4.5.0-beck.68"))
+        assertFalse(UpdateCheck.isNewer("4.5.0-beck.68", "4.5.1-beck"))
+        // 同时兼容旧形状的历史标签。
+        assertEquals("4.5.0-beck.68", UpdateCheck.tagToVersion("v4.5.0-beck.68"))
+    }
+
+    @Test
     fun `后缀不影响比较`() {
         // 版本号里可能带 -rc / +build 之类，正则应把数字段取出来即可
         assertTrue(UpdateCheck.isNewer("3.7.0-rc.1", "3.6.5"))

@@ -41,6 +41,7 @@ function services(records) {
 }
 
 test('内部会话前缀识别', () => {
+  assert.equal(isInternalSession('mnemon-review-owner-v1-0f62f101-4560-4317-a2b5-530bf461fb2b'), true, 'owner 族同样要挡');
   assert.equal(isInternalSession('mnemon-review-v1-0f62f101-4560-4317-a2b5-530bf461fb2b'), true);
   assert.equal(isInternalSession('mnemon-run-v1-0d961c4f-08c4-4bf7-8177-3214036cc065'), true, 'run 这一族同样要挡');
   assert.equal(isInternalSession('dsh-mnemon-review'), false, '只是含关键字，不以前缀开头就不算');
@@ -76,4 +77,26 @@ test('全部都是后台会话时，工作区里是空列表而不是报错', as
   const ws = state.workspaces.find((item) => item.id === 'ws-1');
   assert.deepEqual(ws.sessions, []);
   assert.equal(ws.sessionCount, 0);
+});
+
+test('visibleSessionIds 是侧栏可见会话的全集，不受 limit 与后台过滤影响', async () => {
+  const records = [
+    record('s-1', '会话 1'),
+    record('s-2', '会话 2'),
+    record('s-3', '会话 3'),
+    record('s-4', '会话 4'),
+    record('mnemon-review-owner-v1-aaa', 'Mnemon · owner review'),
+    record('child-session', '子代理', { header: { parentSession: 's-1', delegationDepth: 1 } }),
+    record('seeded', '预置', { header: { isSeeded: true } }),
+    record('s-5', '会话 5'),
+  ];
+
+  const state = await buildWidgetState(services(records), { sessionLimit: 2 });
+  const ws = state.workspaces.find((item) => item.id === 'ws-1');
+  assert.equal(ws.sessions.length, 2, '小组件展示仍按 limit 截断');
+  assert.deepEqual(
+    state.visibleSessionIds.slice().sort(),
+    ['s-1', 's-2', 's-3', 's-4', 's-5'],
+    '所有真实会话都在白名单里；后台/子代理/预置会话不在',
+  );
 });

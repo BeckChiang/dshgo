@@ -42,6 +42,7 @@ fun TsTunnelSection() {
     // 状态文案统一由 TsTunnel.statusText 给（三分：未启动 / 未连接 / 已连接）
     var address by remember { mutableStateOf(TsTunnel.selfAddress(ctx)) }
     var tunnelled by remember { mutableStateOf(TsTunnel.tunUp()) }
+    var loginState by remember { mutableStateOf(TsTunnel.loginState(ctx)) }
 
     // 从管理页回来时状态可能变了；页面还在合成树里就轻量轮询一下，
     // 不做事件总线 —— 这条状态 2 秒刷一次的开销可以忽略。
@@ -49,6 +50,7 @@ fun TsTunnelSection() {
         while (true) {
             address = TsTunnel.selfAddress(ctx)
             tunnelled = TsTunnel.tunUp()
+            loginState = TsTunnel.loginState(ctx)
             if (tunnelled) TsTunnel.clearError(ctx)
             delay(2000)
         }
@@ -73,6 +75,12 @@ fun TsTunnelSection() {
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        "Tailscale 账号：${TsTunnel.loginStateText(loginState)}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = if (loginState == TsTunnel.LoginState.LoggedOut) DshColor.Danger
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(2.dp))
                     val tsError = if (tunnelled) "" else TsTunnel.lastError(ctx)

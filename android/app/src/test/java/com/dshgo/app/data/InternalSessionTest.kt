@@ -15,6 +15,7 @@ class InternalSessionTest {
 
     @Test
     fun `mnemon 的两族会话都算内部会话`() {
+        assertTrue(isInternalSession("mnemon-review-owner-v1-0f62f101-4560-4317-a2b5-530bf461fb2b"))
         assertTrue(isInternalSession("mnemon-review-v1-0f62f101-4560-4317-a2b5-530bf461fb2b"))
         assertTrue(isInternalSession("mnemon-run-v1-0d961c4f-08c4-4bf7-8177-3214036cc065"))
     }

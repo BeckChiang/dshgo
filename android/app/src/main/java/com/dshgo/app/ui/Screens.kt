@@ -393,7 +393,9 @@ fun SetupScreen(
                         lifecycleOwner.lifecycle.addObserver(observer)
                         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                     }
-                    val tsState = remember(tsRefresh) { TsTunnel.statusText(context) }
+                    val tsState = remember(tsRefresh) {
+                        TsTunnel.statusText(context) + " · " + TsTunnel.loginStateText(context)
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,

@@ -1506,6 +1506,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             // 系统刚切换网络，底层的地址很可能已经变了。
             // 这也是唯一让「手动选择」失效的时机：换网络了，原来的选择不再有意义。
             setManualRoute(false)
+            com.dshgo.app.notify.SessionWatcher.onNetworkAvailable()
             handler.postDelayed({ autoPickAddress() }, 1500)
         }
     }

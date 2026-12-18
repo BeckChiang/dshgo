@@ -1,6 +1,6 @@
 {
-  "version": "4.5.0-beck.68",
+  "version": "4.5.1-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "修复同一轮回答完成时因宿主 widget 快照 20 秒缓存导致完成通知弹两次的问题；完成通知改为按会话原子去重，并忽略重复/迟到的旧快照"
+  "notes": "隧道显示 Tailscale 登录状态；修复事件流 20 秒握手超时误掐健康连接导致频繁退回轮询，并移除 90 秒空闲看门狗；后台会话（mnemon-*）不再弹通知，只提示侧栏可见会话；版本号改用 beck 前一数字（4.5.1-beck）"
 }

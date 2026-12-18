@@ -161,6 +161,7 @@ private fun TunnelScreen(
     var tunUp by remember { mutableStateOf(false) }
     var otherVpn by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
+    var loginState by remember { mutableStateOf(TsTunnel.loginState(ctx)) }
 
     LaunchedEffect(Unit) {
         while (true) {
@@ -174,6 +175,7 @@ private fun TunnelScreen(
             tunUp = TsTunnel.tunUp()
             otherVpn = TsTunnel.otherVpnActive(ctx)
             statusText = TsTunnel.statusText(ctx)
+            loginState = TsTunnel.loginState(ctx)
             delay(1200)
         }
     }
@@ -209,6 +211,13 @@ private fun TunnelScreen(
             Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 2.dp) {
                 Column(Modifier.fillMaxWidth().padding(14.dp)) {
                     Text("引擎状态：${state.ifBlank { "未知" }}", fontSize = 14.sp)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "登录状态：${TsTunnel.loginStateText(loginState)}",
+                        fontSize = 13.sp,
+                        color = if (loginState == TsTunnel.LoginState.LoggedOut) DshColor.Danger
+                        else MaterialTheme.colorScheme.onSurface,
+                    )
                     Spacer(Modifier.height(4.dp))
                     // ★ 以前只显示引擎状态，于是「后端 Running、隧道早没了」时界面照样说
                     //   「已连接」—— 用户拿着手机怎么都连不上。两件事必须分开显示。

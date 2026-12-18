@@ -5,6 +5,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import android.content.Context
 import com.dshgo.app.data.DshApi
 import com.dshgo.app.data.WidgetState
+import com.dshgo.app.data.isInternalSession
 import com.dshgo.app.notify.DshWidgetProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,9 +57,6 @@ object SessionWatcher {
     /** 连续失败时的退避上限：太短会把服务器打醒，太长用户看不到更新。 */
     private const val RECONNECT_MAX_MS = 60_000L
 
-    /** 事件流静默这么久就主动重连 —— 半开连接不会给 onDown，只能靠时间判断。 */
-    private const val IDLE_RECONNECT_MS = 90_000L
-
     private val _notices = MutableStateFlow<List<Notice>>(emptyList())
     val notices: StateFlow<List<Notice>> = _notices.asStateFlow()
 
@@ -89,6 +87,7 @@ object SessionWatcher {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var api: DshApi? = null
+    @Volatile
     private var stream: DshApi.EventStream? = null
     private var loop: Job? = null
 
@@ -121,6 +120,13 @@ object SessionWatcher {
     /** 最近一次成功快照里的工作区概况（常驻通知按它分行显示在跑数）。 */
     @Volatile
     private var snapSpaces: List<Summary.Space> = emptyList()
+
+    /**
+     * 最近一次成功快照给出的「侧栏可见会话」白名单；null 表示首份快照还没到。
+     * 完成/错误通知只允许这张表里的会话（外加内部前缀兜底）。
+     */
+    @Volatile
+    private var visibleSessionIds: Set<String>? = null
 
     /** 校准任务（去抖后用）。 */
     private var resyncJob: Job? = null
@@ -291,6 +297,7 @@ object SessionWatcher {
         currentUrl = baseUrl
         // 重新建立事件流/快照基线：换地址或重启后不能拿上一轮的完成状态判差集
         completions.reset()
+        visibleSessionIds = null
 
         appContext = context.applicationContext
         load()
@@ -346,9 +353,18 @@ object SessionWatcher {
                     wsFailures = 0
                 }
 
-                val done = kotlinx.coroutines.CompletableDeferred<Unit>()
+                // ready = 握手是否成功；down = 连接是否已经断掉。
+                // ★ 以前把 OPEN_TIMEOUT_MS 套在 done.await() 上（done 只在 onDown 完成），
+                //   等于给整条健康连接设了 20 秒寿命：到点就主动 close 并计一次失败，
+                //   40 秒内必然退进轮询模式。超时只该约束「等握手」，不该掐长连接。
+                val ready = kotlinx.coroutines.CompletableDeferred<Boolean>()
+                val down = kotlinx.coroutines.CompletableDeferred<Unit>()
+                var connected = false
                 stream = client.openEvents(object : DshApi.EventSink {
                     override fun onReady() {
+                        connected = true
+                        ready.complete(true)
+                        _lastEventAt.value = System.currentTimeMillis()
                         _live.value = true
                         _lastError.value = null
                         _mode.value = Mode.Stream
@@ -393,32 +409,27 @@ object SessionWatcher {
                             val extra = api?.lastCookieInfo
                             if (!extra.isNullOrEmpty()) append("｜").append(extra)
                         }
-                        done.complete(Unit)
+                        ready.complete(false)
+                        down.complete(Unit)
                     }
                 })
-                // 半开连接探测：连上后长时间没有任何事件（也没 onDown）时，主动断一次。
-                // 实测移动网络切 Wi-Fi 后，旧 socket 会一直活着但永远不来数据。
-                val watchdog = scope.launch {
-                    while (isActive) {
-                        delay(15_000)
-                        val idle = System.currentTimeMillis() - _lastEventAt.value
-                        if (_live.value && idle > IDLE_RECONNECT_MS) {
-                            _lastError.value = "事件流 ${idle / 1000}s 没有数据，重连"
-                            runCatching { stream?.close() }
-                            done.complete(Unit)
-                            break
-                        }
-                    }
+                // 半开连接交给 OkHttp 的 pingInterval（20s）探测，不再按「应用层没事件」
+                // 主动掐线：DSH 空闲时本来就可以很久不发任何事件，以前每 90s 误杀一次。
+                val opened = withTimeoutOrNull(OPEN_TIMEOUT_MS) { ready.await() } == true
+                if (opened) {
+                    // 握手成功后一直保持，直到真的断开（onDown）或网络切换主动踢线。
+                    down.await()
+                } else {
+                    runCatching { stream?.close() }
                 }
-                val opened = withTimeoutOrNull(OPEN_TIMEOUT_MS) { done.await() } != null
-                watchdog.cancel()
-                runCatching { stream?.close() }
                 stream = null
-                // 连上过又断了 → 计入失败；一直连不上更要记。
-                wsFailures++
+                // 只有「一直没握手成功」才算失败；连上过又断只是普通重连，不能累计到
+                // 退回轮询的阈值里，否则一天几次网络抖动就会把 App 永久降级成轮询。
+                if (connected) wsFailures = 0 else wsFailures++
                 if (isActive) {
-                    // 5s、10s、20s……封顶 60s，再加 0–1s 抖动：多台设备同时重连时不会齐步走。
-                    val backoff = (RECONNECT_MS shl (wsFailures - 1).coerceIn(0, 4)).coerceAtMost(RECONNECT_MAX_MS)
+                    // 曾经连上过的断线快速重连；连续握手失败才指数退避。
+                    val backoff = if (connected) 1_500L else
+                        (RECONNECT_MS shl (wsFailures - 1).coerceIn(0, 4)).coerceAtMost(RECONNECT_MAX_MS)
                     delay(backoff + (0..1000L).random())
                 }
             }
@@ -436,6 +447,14 @@ object SessionWatcher {
         stream = null
         api = null
         _live.value = false
+    }
+
+    /**
+     * 网络切换后立刻踢一下当前事件流：旧 socket 可能是半开的，等 OkHttp ping 超时
+     * 要几十秒；主动关掉会走正常断线重连（1.5s 起步）。
+     */
+    fun onNetworkAvailable() {
+        runCatching { stream?.close() }
     }
 
     /**
@@ -475,6 +494,7 @@ object SessionWatcher {
         // 「已经跑完」的状态拨回 running=true，也不能触发第二次完成通知。
         val snap = completions.onSnapshot(state.updatedAt, cur)
         if (!snap.accepted) return
+        visibleSessionIds = state.visibleSessionIds
         synchronized(this) {
             snapSpaces = spaces
             for (ws in state.workspaces) for (s in ws.sessions) {
@@ -624,6 +644,7 @@ object SessionWatcher {
     private fun handle(event: String, args: JSONArray) {
         val sessionId = args.optString(0).orEmpty()
         if (sessionId.isEmpty()) return
+        if (isInternalSession(sessionId)) return
 
         when (event) {
             // (sessionId, running)
@@ -674,6 +695,10 @@ object SessionWatcher {
      * 拉不到（离线、锁定）也不能丢通知 —— 退回当前已知信息。
      */
     private fun hydrateAndPush(ctx: Context, sessionId: String) {
+        // 内部前缀在这里先挡掉，省一次无意义的快照请求；白名单不能在这里提前判断：
+        // 新建会话可能还不在上一份快照的 visibleSessionIds 里，要等下面 fetchNow
+        // 刷新快照后由 push() 用最新白名单裁决。
+        if (isInternalSession(sessionId)) return
         scope.launch(Dispatchers.IO) {
             val st = runCatching { WidgetRefresher.fetchNow(ctx) }.getOrNull()
             if (st != null) onSnapshot(st)   // 快照差集里若包含这条，它自己会弹
@@ -697,6 +722,9 @@ object SessionWatcher {
         todo: List<String>? = null,
     ) {
         val now = System.currentTimeMillis()
+        // 只提示侧栏里看得到的活动会话；插件后台会话（mnemon-* 等）即使从事件流
+        // 冒出来也不弹通知。
+        if (!isNotifiableSession(sessionId, visibleSessionIds)) return
         // 两条通路（WS 事件 / 快照差集）都会报同一件事：按会话原子认领，
         // 每轮完成只发一条；只有重新观察到 running=true 才允许下一次通知。
         if (kind == Kind.Done && !completions.claim(sessionId)) return

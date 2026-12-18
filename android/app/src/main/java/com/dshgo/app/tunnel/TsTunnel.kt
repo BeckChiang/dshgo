@@ -22,6 +22,9 @@ object TsTunnel {
 
     private const val TAG = "TsTunnel"
 
+    /** Tailscale 账号登录状态；与「隧道是否建立」分开显示。 */
+    enum class LoginState { LoggedIn, LoggedOut, Unknown }
+
     /** 「用户想要隧道」的持久标记。引擎状态不等于隧道状态，重建靠它判断该不该动手。 */
     private const val PREF_WANT = "ts_want"
     private const val PREF_REBUILD = "ts_last_rebuild"
@@ -77,6 +80,33 @@ object TsTunnel {
     }
 
     fun isRunning(ctx: Context): Boolean = state(ctx) == "Running"
+
+    /**
+     * Tailscale 登录态。
+     *
+     * 引擎还没报过任何状态时返回 [LoginState.Unknown]（检测中），
+     * 避免界面一打开就闪一下「未登录」。
+     */
+    fun loginState(ctx: Context): LoginState = try {
+        val t = Tunnel.get(ctx)
+        when {
+            !t.statusEverOk() -> LoginState.Unknown
+            t.needsLogin() -> LoginState.LoggedOut
+            t.isLoggedIn() -> LoginState.LoggedIn
+            else -> LoginState.LoggedOut
+        }
+    } catch (t: Throwable) {
+        Log.w(TAG, "loginState: ${t.message}")
+        LoginState.Unknown
+    }
+
+    fun loginStateText(state: LoginState): String = when (state) {
+        LoginState.LoggedIn -> "已登录"
+        LoginState.LoggedOut -> "未登录"
+        LoginState.Unknown -> "登录状态检测中…"
+    }
+
+    fun loginStateText(ctx: Context): String = loginStateText(loginState(ctx))
 
     /**
      * 本应用自己的隧道是否真的建立（我们的 VpnService 拿到了 TUN fd）。
