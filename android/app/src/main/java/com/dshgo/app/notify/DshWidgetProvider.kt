@@ -33,8 +33,9 @@ import java.util.Locale
  * 再没有就显示「未连接」。任何情况下都不显示 0 或占位的假百分比。
  *
  * ## 交互
- * - 整卡 → 打开 App（继续最近会话）；
- * - 头部一排工作区胶囊 → 点哪个切哪个（用户明确不要长按，也不要盲切）；
+ * - 不再给整张卡片绑打开 App：控件只有十几 dp 时手指一偏就落到整卡上，
+ *   用户「经常直接打开软件」；现在只有点会话行/工作区行才进入 App；
+ * - 头部一排工作区胶囊、刷新、鲸鱼图标都是 36dp 触控区 → 点哪个切哪个（不要长按，也不要盲切）；
  * - 审批的「允许/拒绝」已移回通知栏，卡片上不再放按钮。
  */
 class DshWidgetProvider : AppWidgetProvider() {
@@ -42,9 +43,8 @@ class DshWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(ctx: Context, manager: AppWidgetManager, ids: IntArray) {
         val summary = SessionWatcher.summary.value
         val state = WidgetStateStore.load(ctx)
-        ids.forEach { manager.updateAppWidget(it, buildViews(ctx, summary, state, it)) }
-        // 列表数据在 RemoteViewsFactory 里，改完必须显式通知，否则滑动列表停在旧内容。
-        manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
+        // 统一走 pushAll：更新视图 → 通知列表 → 再补一发延迟重绘广播。
+        pushAll(ctx, summary, state)
 
         // 小组件刚被放到桌面（或系统刷新）时，确保状态是活的：
         // 用户可能刚重装、刚重启，SessionWatcher 还没起来。随后顺手拉一次快照
@@ -54,6 +54,12 @@ class DshWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onReceive(ctx: Context, intent: Intent) {
+        // 列表重绘的延迟广播：部分启动器会吞掉紧跟在 updateAppWidget 后面的那次
+        // notifyAppWidgetViewDataChanged，表现为「切了工作区/数据到了，要再点一下才变」。
+        if (intent.action == ACTION_REDRAW_LISTS) {
+            redrawLists(ctx, scheduleAgain = false)
+            return
+        }
         // 点工作区胶囊：本地切换 + 立刻重绘。不先等网络 —— 拉取慢一点也不能让点击没反应。
         if (intent.action == ACTION_NEXT_WORKSPACE) {
             val state = WidgetStateStore.load(ctx)
@@ -167,24 +173,27 @@ class DshWidgetProvider : AppWidgetProvider() {
         const val EXTRA_APPWIDGET_ID = "appwidget_id"
 
         /** 胶囊翻页箭头「‹ / ›」单枚宽度（dp，含文字与左右内边距），与 widget_chip.xml 对齐估算。 */
-        private const val ARROW_CHIP_DP = 29f
+        private const val ARROW_CHIP_DP = 36f
 
         /** 全部平铺时最多几枚胶囊（避免一堆极短标题挤成马赛克，超过就翻页）。 */
         private const val MAX_FLAT_CHIPS = 8
 
-        /** 头部固定占位（dp）：左右内边距 28 + 鲸鱼 16+7 + 刷新 18+8 + 工作区区域右间距 4。 */
-        private const val HEADER_FIXED_DP = 81f
+        /** 头部固定占位（dp）：左右内边距 24 + 鲸鱼 36+2 + 刷新 36+4 + 工作区区域右间距 4。 */
+        private const val HEADER_FIXED_DP = 106f
 
         /** 拿不到小组件宽度时按典型 3×2 宽度估算。 */
         private const val FALLBACK_WIDGET_WIDTH_DP = 220f
 
-        /** 与 widget_chip.xml 对齐：文字最多 104dp，左右内边距 18dp，右边距 5dp。 */
-        private const val CHIP_TEXT_MAX_DP = 104f
-        private const val CHIP_PADDING_DP = 18f
-        private const val CHIP_MARGIN_DP = 5f
+        /** 与 widget_chip.xml 对齐：文字最多 108dp，左右内边距 22dp，右边距 4dp，最小宽高 36dp。 */
+        private const val CHIP_TEXT_MAX_DP = 108f
+        private const val CHIP_PADDING_DP = 22f
+        private const val CHIP_MARGIN_DP = 4f
 
         /** 点右上角刷新：强制拉一次快照，跳过节流。 */
         private const val ACTION_REFRESH = "com.dshgo.app.widget.REFRESH"
+
+        /** 延迟重绘列表的显式广播（只重发 data-changed，不重新拉网络）。 */
+        private const val ACTION_REDRAW_LISTS = "com.dshgo.app.widget.REDRAW_LISTS"
 
         /**
          * 把状态推给桌面上所有实例。
@@ -205,9 +214,27 @@ class DshWidgetProvider : AppWidgetProvider() {
                 )
                 if (ids.isEmpty()) return
                 ids.forEach { manager.updateAppWidget(it, buildViews(ctx, summary, state, it)) }
-                // 与 onUpdate 同理：集合视图的数据要单独通知一次才会重建。
+                redrawLists(ctx)
+            }
+        }
+
+        /**
+         * 通知集合视图重建。立即通知一次（快启动器马上生效），再补发一条延迟广播
+         * （绕开 updateAppWidget 与 notifyAppWidgetViewDataChanged 的竞态）。
+         */
+        private fun redrawLists(ctx: Context, scheduleAgain: Boolean = true) {
+            runCatching {
+                val manager = AppWidgetManager.getInstance(ctx) ?: return
+                val ids = manager.getAppWidgetIds(ComponentName(ctx, DshWidgetProvider::class.java))
+                if (ids.isEmpty()) return
                 manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
                 manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_ws_list)
+                if (scheduleAgain) {
+                    val i = Intent(ctx, DshWidgetProvider::class.java)
+                        .setAction(ACTION_REDRAW_LISTS)
+                        .setData(Uri.parse("dshgo://redraw/${System.nanoTime()}"))
+                    ctx.sendBroadcast(i)
+                }
             }
         }
 
@@ -232,8 +259,16 @@ class DshWidgetProvider : AppWidgetProvider() {
             }
 
             val workspaces = state?.workspaces.orEmpty()
-            val workspace = state?.workspace(WidgetStateStore.selectedWorkspaceId(ctx))
-            val currentWorkspace = workspace ?: workspaces.firstOrNull()
+            val selectedId = WidgetStateStore.selectedWorkspaceId(ctx)
+            val hasActiveSource = state?.sources?.get("activeSessions").let { it == "ok" || it == "empty" }
+            // 新宿主默认先看「活动汇总」：此时没有具体工作区被选中，胶囊不高亮。
+            // 老宿主没有 activeSessions，仍退回第一个工作区，保持兼容。
+            val activityView = state != null && hasActiveSource && WidgetStateStore.isActivityView(ctx, state)
+            val currentWorkspace = when {
+                activityView -> null
+                hasActiveSource -> workspaces.firstOrNull { it.id == selectedId }
+                else -> workspaces.firstOrNull { it.id == selectedId } ?: workspaces.firstOrNull()
+            }
 
             // 工作区切换：RemoteViews 不支持 HorizontalScrollView，所以全宽胶囊条能放下就全部平铺、
             // 点谁切谁；放不下时只显示一段，条内追加「‹ / ›」翻页胶囊（仍是 LinearLayout + TextView），
@@ -294,11 +329,8 @@ class DshWidgetProvider : AppWidgetProvider() {
                     }
                 }
             }
-            setOnClickPendingIntent(
-                R.id.widget_root,
-                appTap(ctx, MainActivity.ACTION_RECENT_SESSION, 2),
-            )
-
+            // ★ 不再给 widget_root 绑定任何点击：以前整卡点哪都打开 App，
+            //   误触远多于有意进入；现在只有点会话行/工作区行才进入 App。
             setOnClickPendingIntent(R.id.widget_refresh, refreshTap(ctx, 60))
 
             // 会话列表交给 WidgetListService：只有集合视图（ListView）能滚动，
@@ -315,6 +347,16 @@ class DshWidgetProvider : AppWidgetProvider() {
                 R.id.widget_page_workspaces,
                 if (onWorkspaces) View.VISIBLE else View.GONE,
             )
+            // 活动汇总行：只在会话页且宿主提供 activeSessions 时显示。
+            if (state != null && hasActiveSource) {
+                setViewVisibility(R.id.widget_activity, View.VISIBLE)
+                setTextViewText(
+                    R.id.widget_activity,
+                    activityText(ctx, state),
+                )
+            } else {
+                setViewVisibility(R.id.widget_activity, View.GONE)
+            }
             // 工作区页不显示胶囊条：这一页本身就是选择器，再叠一排胶囊只会让人点错。
             if (onWorkspaces) setViewVisibility(R.id.widget_chips, View.GONE)
             // 鲸鱼图标兼作「工作区菜单」入口：胶囊放得下时直接点胶囊，放不下时点这里。
@@ -402,12 +444,45 @@ class DshWidgetProvider : AppWidgetProvider() {
             if (summary.approvals > 0) {
                 return ctx.getString(R.string.widget_fallback_approval, summary.approvals)
             }
-            val ws = state.workspace(WidgetStateStore.selectedWorkspaceId(ctx))
-            val active = ws?.let { state.activeFor(it.id) }
-            if (active != null && active.isEmpty()) {
-                return ctx.getString(R.string.widget_fallback_recent_empty)
+            val source = state.sources["activeSessions"]
+            if (source == "ok" || source == "empty") {
+                val selected = WidgetStateStore.selectedWorkspaceId(ctx)
+                val active = if (WidgetStateStore.isActivityView(ctx, state)) {
+                    state.activeAll()
+                } else {
+                    state.activeFor(selected.orEmpty())
+                }
+                // 空列表时活动汇总行已经写了「暂无活动会话」，这里留空避免重复两行同样的话。
+                if (active != null && active.isEmpty()) return ""
             }
             return ctx.getString(R.string.widget_fallback_empty)
+        }
+
+        /**
+         * 活动汇总文案：始终汇总全部工作区近一小时的活跃/运行计数与最近一条会话，
+         * 即使列表当前筛选到某个工作区，顶部也保留全局视野。
+         * 运行数用实时事件流集合兜底，避免快照节流导致绿点与文案不一致。
+         */
+        private fun activityText(ctx: Context, state: WidgetState): String {
+            val now = System.currentTimeMillis()
+            val live = SessionWatcher.liveRunningIds()
+            val list = state.activeAll(now).orEmpty()
+            if (list.isEmpty()) {
+                return ctx.getString(R.string.widget_activity_empty)
+            }
+            val running = list.count { it.running || live.contains(it.id) }
+            val latest = list.firstOrNull { it.running || live.contains(it.id) } ?: list.first()
+            val head = if (running > 0) {
+                ctx.getString(R.string.widget_activity_meta_running, list.size, running)
+            } else {
+                ctx.getString(R.string.widget_activity_meta, list.size)
+            }
+            val title = if (state.workspaces.size > 1) {
+                "${latest.workspaceTitle}·${latest.title}"
+            } else {
+                latest.title
+            }
+            return head + " " + ctx.getString(R.string.widget_activity_latest, title.take(12))
         }
 
         /** 「¥ 146.59」：整数部分不补零，小数固定两位。 */
@@ -431,9 +506,9 @@ class DshWidgetProvider : AppWidgetProvider() {
         private fun workspaceChipWidthDp(ctx: Context, label: String): Float {
             val dm = ctx.resources.displayMetrics
             val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-            paint.textSize = 12f * dm.scaledDensity
+            paint.textSize = 12.5f * dm.scaledDensity
             val textDp = (paint.measureText(label) / dm.density).coerceAtMost(CHIP_TEXT_MAX_DP)
-            return textDp + CHIP_PADDING_DP + CHIP_MARGIN_DP + 2f
+            return (textDp + CHIP_PADDING_DP + CHIP_MARGIN_DP + 2f).coerceAtLeast(ARROW_CHIP_DP)
         }
 
         /** 一枚工作区胶囊（RemoteViews 只支持有限的布局，这里用 TextView + widget_chip 布局）。 */
@@ -516,8 +591,8 @@ class DshWidgetProvider : AppWidgetProvider() {
             }.getOrNull()
             val heightPx = (options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT) ?: 0)
             val heightDp = heightPx / density
-            // 头部一行（鲸鱼/胶囊/余额）+ 上下内边距 + 底栏，约占 78dp；拿不到尺寸时按 3×2 的典型高度退算。
-            val availableDp = (if (heightDp > 0.0) heightDp else 128.0) - HEADER_AND_FOOTER_DP
+            // 头部一行（36dp 触控区）+ 活动汇总行 + 上下内边距 + 底栏，约占 88dp；拿不到尺寸时按 3×2 的典型高度退算。
+            val availableDp = (if (heightDp > 0.0) heightDp else 140.0) - HEADER_AND_FOOTER_DP
             val rows = (availableDp / ROW_HEIGHT_DP).toInt().coerceAtLeast(1)
             val remainderDp = (availableDp - rows * ROW_HEIGHT_DP).coerceIn(0.0, 40.0)
             val padIndex = (remainderDp / 8.0).toInt().coerceIn(0, padIds.size - 1)
@@ -529,8 +604,8 @@ class DshWidgetProvider : AppWidgetProvider() {
         /** 与 `widget_dsh_row.xml` 的根高度保持一致。 */
         private const val ROW_HEIGHT_DP = 46.0
 
-        /** 头部 + 内外边距 + 底栏的估算高度。 */
-        private const val HEADER_AND_FOOTER_DP = 78.0
+        /** 头部 + 活动汇总行 + 内外边距 + 底栏的估算高度（实测约 81dp，留少量余量）。 */
+        private const val HEADER_AND_FOOTER_DP = 88.0
 
         /**
          * 翻页广播：带上实例号与目标页，多实例互不干扰。

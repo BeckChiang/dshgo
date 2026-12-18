@@ -12,10 +12,10 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_card"
     android:orientation="vertical"
-    android:paddingStart="14dp"
-    android:paddingTop="9dp"
-    android:paddingEnd="14dp"
-    android:paddingBottom="9dp">
+    android:paddingStart="12dp"
+    android:paddingTop="7dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="7dp">
 
     <!-- 头部：鲸鱼 + 工作区切换条（点谁切谁） / 右侧刷新 + 余额 -->
     <LinearLayout
@@ -25,13 +25,16 @@
         android:baselineAligned="false"
         android:orientation="horizontal">
 
+        <!-- 触控区 36dp（图标本身用 padding 缩回 16dp）：控件要大、好点，不误触整卡打开 App。 -->
         <ImageView
             android:id="@+id/widget_whale"
-            android:layout_width="16dp"
-            android:layout_height="16dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:layout_gravity="center_vertical"
-            android:layout_marginEnd="7dp"
-            android:contentDescription="@null"
+            android:layout_marginEnd="2dp"
+            android:contentDescription="@string/widget_workspace_title"
+            android:padding="10dp"
+            android:scaleType="centerInside"
             android:src="@drawable/ic_whale" />
 
         <!--
@@ -67,14 +70,13 @@
             <TextView
                 android:id="@+id/widget_workspace"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
+                android:layout_height="36dp"
                 android:background="@drawable/widget_pill"
                 android:ellipsize="end"
+                android:gravity="center_vertical"
                 android:maxWidth="132dp"
-                android:paddingStart="9dp"
-                android:paddingTop="3dp"
-                android:paddingEnd="9dp"
-                android:paddingBottom="3dp"
+                android:paddingStart="11dp"
+                android:paddingEnd="11dp"
                 android:singleLine="true"
                 android:textColor="@color/wg_pill_text"
                 android:textSize="12.5sp"
@@ -83,13 +85,16 @@
         </LinearLayout>
 
         <!-- 手动刷新：点一下强制拉一次快照 -->
+        <!-- 触控区 36dp：以前只有 18dp，手指稍微偏一点就落到整卡点击上直接打开了 App。 -->
         <ImageView
             android:id="@+id/widget_refresh"
-            android:layout_width="18dp"
-            android:layout_height="18dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:layout_gravity="center_vertical"
-            android:layout_marginEnd="8dp"
+            android:layout_marginEnd="4dp"
             android:contentDescription="@string/widget_refresh_desc"
+            android:padding="9dp"
+            android:scaleType="centerInside"
             android:src="@drawable/ic_widget_refresh" />
 
         <!-- 余额：只显示数字，不带货币符号与「余额」标签 -->
@@ -114,6 +119,18 @@
         android:layout_marginTop="4dp"
         android:layout_weight="1"
         android:orientation="vertical">
+
+        <!-- 活动汇总：新宿主（带跨工作区 activeSessions）才有，老宿主整行隐藏。 -->
+        <TextView
+            android:id="@+id/widget_activity"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="2dp"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:textColor="@color/wg_detail"
+            android:textSize="11sp"
+            android:visibility="gone" />
 
         <ListView
             android:id="@+id/widget_list"
@@ -179,14 +196,13 @@
             <TextView
                 android:id="@+id/widget_ws_back"
                 android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:paddingStart="8dp"
-                android:paddingTop="2dp"
-                android:paddingEnd="2dp"
-                android:paddingBottom="2dp"
+                android:layout_height="36dp"
+                android:gravity="center_vertical"
+                android:paddingStart="12dp"
+                android:paddingEnd="10dp"
                 android:text="@string/widget_back"
                 android:textColor="@color/wg_pill_text"
-                android:textSize="11sp" />
+                android:textSize="12.5sp" />
         </LinearLayout>
 
         <ListView

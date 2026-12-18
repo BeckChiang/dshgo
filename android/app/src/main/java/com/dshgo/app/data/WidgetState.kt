@@ -110,14 +110,21 @@ data class WidgetState(
      * 返回 null 表示老宿主没有可靠的 `activeSessions` 数据（字段缺失或这组数据源失败），
      * 调用方应退回展示工作区自带的会话列表；返回空列表才表示「确实没有活动会话」。
      */
-    fun activeFor(workspaceId: String, now: Long = System.currentTimeMillis()): List<ActiveSession>? {
+    fun activeAll(now: Long = System.currentTimeMillis()): List<ActiveSession>? {
         val source = sources["activeSessions"] ?: return null
         if (source != "ok" && source != "empty") return null
         val cutoff = now - 3_600_000L
-        return activeSessions.filter {
-            it.workspaceId == workspaceId && (it.running || (it.lastActiveAt ?: 0L) >= cutoff)
-        }
+        return activeSessions
+            .filter { it.running || (it.lastActiveAt ?: 0L) >= cutoff }
+            .sortedWith(
+                compareByDescending<ActiveSession> { it.running }
+                    .thenByDescending { it.lastActiveAt ?: 0L },
+            )
     }
+
+    /** 某个工作区里最近一小时活动过或正在运行的会话；数据源不可用时返回 null。 */
+    fun activeFor(workspaceId: String, now: Long = System.currentTimeMillis()): List<ActiveSession>? =
+        activeAll(now)?.filter { it.workspaceId == workspaceId }
 
     companion object {
 
@@ -309,6 +316,27 @@ object WidgetStateStore {
     const val PAGE_SESSIONS = "sessions"
     const val PAGE_WORKSPACES = "workspaces"
 
+    /** 会话页的伪工作区 id：展示跨工作区近一小时活动汇总；真实工作区 id 不会用这个前缀。 */
+    const val ACTIVITY_ID = "__activity__"
+
+    /**
+     * 新宿主（带跨工作区 activeSessions 数据）默认先看活动汇总，而不是第一个工作区。
+     * 4.5.6 升级后做一次性迁移：老用户即使之前选过某个工作区，也先落到「活动汇总」，
+     * 之后仍可自由切到任何工作区（迁移标记落盘后不再强制）。
+     */
+    fun isActivityView(ctx: Context, state: WidgetState): Boolean {
+        if (state.sources["activeSessions"] !in setOf("ok", "empty")) return false
+        val prefs = sp(ctx)
+        if (!prefs.getBoolean("activity_default_456", false)) {
+            prefs.edit()
+                .putBoolean("activity_default_456", true)
+                .putString(KEY_WORKSPACE, ACTIVITY_ID)
+                .apply()
+        }
+        val selected = selectedWorkspaceId(ctx)
+        return selected == null || selected == ACTIVITY_ID || state.workspaces.none { it.id == selected }
+    }
+
     private fun sp(ctx: Context) =
         ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -351,12 +379,16 @@ object WidgetStateStore {
     }
 
     /** 把模型写回 JSON：只在 [save] 的合并路径上用，字段与 [WidgetState.parse] 对称。 */
-    private fun toJson(s: WidgetState): JSONObject = JSONObject().apply {
+    internal fun toJson(s: WidgetState): JSONObject = JSONObject().apply {
         put("updatedAt", s.updatedAt ?: JSONObject.NULL)
         put("pricingLabel", s.pricingLabel ?: JSONObject.NULL)
         put("visibleSessionIds", JSONArray().apply {
             s.visibleSessionIds.forEach { put(it) }
         })
+        // ★ sources 必须一起落盘：load() 靠 activeSessions 的源状态判断是不是新宿主。
+        // 以前漏写这一项，缓存一过 WidgetStateStore.save 就丢了 activeSessions 源，
+        // 小组件永远退回工作区老的 5 条会话，看不到跨工作区活动汇总。
+        put("sources", JSONObject(s.sources))
         put("balance", s.balance?.let {
             JSONObject().put("amount", it.amount).put("currency", it.currency)
         } ?: JSONObject.NULL)
