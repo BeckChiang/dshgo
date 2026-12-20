@@ -1,5 +1,7 @@
 package com.dshgo.app.notify
 
+import com.dsh.remote.TunnelNotice
+
 /**
  * 常驻通知里「通道标签」的纯文本逻辑。
  *
@@ -44,5 +46,23 @@ object ConnectionLabel {
         if (locked) return "需要解锁"
         if (base.isBlank()) return "未连接 · 还没有配置地址"
         return "未连接 · 局域网和隧道都连不上"
+    }
+
+    /**
+     * 主常驻通知的「网络环境」一行：DSH 连接通道 + 内嵌专用隧道状态。
+     *
+     * 隧道不再单独占一条通知，但它的真实状态仍要一眼可见，所以并进这里。
+     * 文案统一取自 [TunnelNotice.forState]：只有 TUN 真建立且后端 Running
+     * 才算「已连接」，后端缓存停在 Running 但 TUN 已掉时显示「未连接」。
+     */
+    fun environment(
+        host: String,
+        tunnelUp: Boolean,
+        backendState: String,
+        foregroundOnly: Boolean = false,
+    ): String {
+        val base = host.trim()
+        val tunnel = TunnelNotice.forState(tunnelUp, backendState, foregroundOnly).shortTitle()
+        return if (base.isEmpty()) tunnel else "$base · $tunnel"
     }
 }

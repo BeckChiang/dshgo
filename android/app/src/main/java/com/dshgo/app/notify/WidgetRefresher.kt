@@ -6,6 +6,7 @@ import com.dshgo.app.data.EventLog
 import com.dshgo.app.data.WidgetDevice
 import com.dshgo.app.data.WidgetStateClient
 import com.dshgo.app.data.WidgetStateStore
+import com.dshgo.app.tunnel.TsTunnel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -255,16 +256,25 @@ object WidgetRefresher {
      */
     fun channelLabel(ctx: Context): String {
         val liveBase = SessionWatcher.activeBaseUrl()
-        if (SessionWatcher.live.value && !liveBase.isNullOrBlank()) {
-            return ConnectionLabel.connected(liveBase)
+        val base = if (SessionWatcher.live.value && !liveBase.isNullOrBlank()) {
+            ConnectionLabel.connected(liveBase)
+        } else {
+            val fallback = lastOkBase.ifBlank {
+                ctx.getSharedPreferences("dshgo_widget", android.content.Context.MODE_PRIVATE)
+                    .getString("last_ok_base", "").orEmpty()
+            }.ifBlank { Prefs(ctx).entryUrl() }
+            val fresh = lastOutcome == Outcome.Ok && System.currentTimeMillis() - lastOkAt < 90_000L
+            if (fresh && fallback.isNotBlank()) {
+                ConnectionLabel.connected(fallback)
+            } else {
+                ConnectionLabel.disconnected(fallback, lastOutcome == Outcome.Locked)
+            }
         }
-        val base = lastOkBase.ifBlank {
-            ctx.getSharedPreferences("dshgo_widget", android.content.Context.MODE_PRIVATE)
-                .getString("last_ok_base", "").orEmpty()
-        }.ifBlank { Prefs(ctx).entryUrl() }
-        val fresh = lastOutcome == Outcome.Ok && System.currentTimeMillis() - lastOkAt < 90_000L
-        if (fresh && base.isNotBlank()) return ConnectionLabel.connected(base)
-        return ConnectionLabel.disconnected(base, lastOutcome == Outcome.Locked)
+        // 专用隧道状态并入主通知的「网络环境」一行，不再单独发一条隧道通知。
+        val tunUp = runCatching { TsTunnel.tunUp() }.getOrDefault(false)
+        val backendState = runCatching { TsTunnel.state(ctx) }.getOrDefault("")
+        val foregroundOnly = runCatching { TsTunnel.foregroundOnly() }.getOrDefault(false)
+        return ConnectionLabel.environment(base, tunUp, backendState, foregroundOnly)
     }
 
     fun tick(ctx: Context) {

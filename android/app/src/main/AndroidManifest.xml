@@ -146,16 +146,10 @@
         <service
             android:name="com.dsh.remote.TailscaleVpnService"
             android:exported="false"
-            android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
-            <!-- Android 14+ 要求前台服务声明类型：不声明时 startForeground() 直接抛
-                 MissingForegroundServiceTypeException，表现就是「一开 VPN 就闪退」。 -->
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="vpn-tunnel" />
         </service>
 
 

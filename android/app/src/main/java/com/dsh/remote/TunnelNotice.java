@@ -1,7 +1,7 @@
 package com.dsh.remote;
 
 /**
- * 隧道常驻通知的文案。
+ * 隧道状态的统一文案（并入主常驻通知的网络环境一行，不再单独发通知）。
  *
  * 只有本应用的 TUN 真正建立、且 Tailscale 后端处于 Running 时，才允许显示
  * 「已连接」。服务在前台运行、登录保活、或后端自报旧状态，都不能当成隧道已通，
@@ -50,5 +50,10 @@ public final class TunnelNotice {
             return new TunnelNotice(TITLE_DISCONNECTED, "等待设备授权，点此查看状态");
         }
         return new TunnelNotice(TITLE_DISCONNECTED, "隧道尚未建立，点此查看状态");
+    }
+
+    /** 去掉品牌前缀后的短文案，用于主通知「网络环境」一行。 */
+    public String shortTitle() {
+        return title.startsWith("DSHgo ") ? title.substring("DSHgo ".length()) : title;
     }
 }

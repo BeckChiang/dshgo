@@ -1,6 +1,6 @@
 {
-  "version": "4.5.9-beck",
+  "version": "4.5.10-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "隧道通知改为按真实连接状态显示：只有本应用 TUN 已建立且 Tailscale 后端 Running 才显示「已连接」；未连接、连接中、需要登录分别提示，状态变化自动刷新"
+  "notes": "专用隧道不再单独发通知，状态并入主常驻通知的网络环境一行：只有本应用 TUN 已建立且 Tailscale 后端 Running 才显示「专用隧道已连接」，连接中/未连接/登录服务也如实显示并即时刷新"
 }

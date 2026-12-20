@@ -7,7 +7,6 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.util.Log
-import androidx.core.content.ContextCompat
 import com.dsh.remote.TailscaleVpnService
 import com.dsh.remote.Tunnel
 
@@ -120,6 +119,13 @@ object TsTunnel {
         TailscaleVpnService.isTunnelEstablished()
     } catch (t: Throwable) {
         Log.w(TAG, "tunUp: ${t.message}")
+        false
+    }
+
+    /** 是否处于「只拉起引擎做交互登录」模式（不建隧道）。 */
+    fun foregroundOnly(): Boolean = try {
+        TailscaleVpnService.isForegroundOnly()
+    } catch (t: Throwable) {
         false
     }
 
@@ -272,18 +278,20 @@ object TsTunnel {
         com.dshgo.app.data.EventLog.event(ctx, "tunnel", "start requested")
         val intent = Intent(ctx, TailscaleVpnService::class.java)
             .setAction(TailscaleVpnService.ACTION_START)
-        val started = runCatching { ContextCompat.startForegroundService(ctx, intent) }
+        // 隧道不再单独占用一条前台通知：用普通服务启动，隧道状态并入主常驻通知。
+        // 调用方都在前台（Activity）或已持有前台服务（WatchService），系统允许启动。
+        val started = runCatching { ctx.startService(intent) }
         val err = started.exceptionOrNull()
         if (err != null) {
             com.dshgo.app.data.EventLog.event(ctx, "tunnel", "start failed: ${err.javaClass.simpleName}")
         }
     }
 
-    /** 只把引擎拉起来（登录期间不建隧道，控制通道靠前台保活）。 */
+    /** 只把引擎拉起来（登录期间不建隧道）。 */
     fun startForegroundOnly(ctx: Context) {
         val intent = Intent(ctx, TailscaleVpnService::class.java)
             .setAction(TailscaleVpnService.ACTION_START_FOREGROUND_ONLY)
-        ContextCompat.startForegroundService(ctx, intent)
+        runCatching { ctx.startService(intent) }
     }
 
     fun stop(ctx: Context) {

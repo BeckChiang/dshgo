@@ -36,4 +36,37 @@ class ConnectionLabelTest {
         assertEquals("", ConnectionLabel.kindFor("https://dsh.example.com"))
         assertTrue(ConnectionLabel.kindFor("http://192.168.0.5:3081") == "局域网")
     }
+
+    @Test
+    fun `网络环境一行合并专用隧道状态`() {
+        val host = "已连接 192.168.1.20（局域网）"
+        assertEquals(
+            "$host · 专用隧道已连接",
+            ConnectionLabel.environment(host, tunnelUp = true, backendState = "Running"),
+        )
+        assertEquals(
+            "$host · 专用隧道未连接",
+            ConnectionLabel.environment(host, tunnelUp = false, backendState = "Running"),
+        )
+        assertEquals(
+            "$host · 专用隧道连接中",
+            ConnectionLabel.environment(host, tunnelUp = true, backendState = "Starting"),
+        )
+        assertEquals(
+            "$host · 登录服务运行中",
+            ConnectionLabel.environment(host, tunnelUp = false, backendState = "NeedsLogin", foregroundOnly = true),
+        )
+    }
+
+    @Test
+    fun `没有 DSH 连接时网络环境仍说明隧道状态`() {
+        assertEquals(
+            "未连接 · 局域网和隧道都连不上 · 专用隧道未连接",
+            ConnectionLabel.environment(
+                ConnectionLabel.disconnected("http://192.168.1.20:3081", locked = false),
+                tunnelUp = false,
+                backendState = "",
+            ),
+        )
+    }
 }

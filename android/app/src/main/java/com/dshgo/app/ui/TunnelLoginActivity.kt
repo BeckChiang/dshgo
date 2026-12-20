@@ -106,7 +106,7 @@ class TunnelLoginActivity : ComponentActivity() {
             ).show()
             return
         }
-        // ★ 关键：先要授权再启动服务。没授权直接 startForegroundService，
+        // ★ 关键：先要授权再启动服务。没授权直接 startService，
         // 引擎起来后 establish 会返回 null，部分 ROM 上表现为闪退。
         val prepare = TsTunnel.needsConsent(this)
         if (prepare != null) {

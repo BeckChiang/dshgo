@@ -467,6 +467,17 @@ object SessionWatcher {
     }
 
     /**
+     * 内嵌专用隧道状态变化（TUN 建立/关闭、后端 Running/Starting/断开）时调用。
+     *
+     * 只在监听真正运行时刷新主常驻通知：隧道状态已经并入它的「网络环境」一行，
+     * 没有单独通知可更新；用户关了通知/后台监听时也不要凭空贴出一条通知。
+     */
+    fun onTunnelChanged() {
+        if (appContext == null || loop?.isActive != true) return
+        refreshSummary()
+    }
+
+    /**
      * 替用户回答一条审批（从通知的动作按钮来）。
      *
      * 无论后端回执成不成功都要把它从待办里摘掉并撤掉通知 —— 否则会出现

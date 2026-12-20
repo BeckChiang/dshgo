@@ -1,8 +1,5 @@
 package com.dsh.remote;
 
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
 import com.dshgo.app.MainActivity;
 import android.app.PendingIntent;
 import android.content.Intent;
@@ -26,10 +23,6 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
     public static final String ACTION_START = "com.dsh.remote.START_TUNNEL";
     public static final String ACTION_STOP = "com.dsh.remote.STOP_TUNNEL";
     public static final String ACTION_START_FOREGROUND_ONLY = "com.dsh.remote.START_FOREGROUND_ONLY";
-    private static final String CHANNEL = "dsh_tunnel";
-    private static final int NOTIFICATION_ID = 42;
-    /** 常驻通知刷新间隔：足够跟上隧道建立/断开，又不会让状态轮询变得吵闹。 */
-    private static final long NOTICE_REFRESH_MS = 2000L;
 
     private final String randomID = UUID.randomUUID().toString();
     private static final java.util.concurrent.ExecutorService commands =
@@ -42,32 +35,32 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
      */
     private static volatile boolean tunnelEstablished = false;
 
-    private final android.os.Handler noticeHandler =
+    private final android.os.Handler mainHandler =
         new android.os.Handler(android.os.Looper.getMainLooper());
-    private volatile boolean noticeTickerRunning = false;
-    private volatile boolean foregroundOnly = false;
-    private volatile boolean foregroundShown = false;
-    /** 只在主线程读写；用来跳过文案没变化的重复 notify。 */
-    private String lastNoticeTitle = "";
-    private String lastNoticeText = "";
-
-    /**
-     * 周期刷新通知文案。后端状态可能滞后于 TUN，网络切换时也可能先掉后端再掉 TUN，
-     * 因此不能只在 onStartCommand 里写死一次「运行中」。每拍顺手触发引擎状态刷新
-     * （Tunnel.status 自带 4 秒缓存与后台线程），再按真实状态重写通知。
-     */
-    private final Runnable noticeTicker = new Runnable() {
-        @Override public void run() {
-            if (!noticeTickerRunning) return;
-            refreshNotification();
-            if (noticeTickerRunning) {
-                noticeHandler.postDelayed(this, NOTICE_REFRESH_MS);
-            }
-        }
-    };
+    /** 只拉起引擎做登录时置 true；供主通知显示「登录服务运行中」。 */
+    private static volatile boolean foregroundOnly = false;
 
     public static boolean isTunnelEstablished() {
         return tunnelEstablished;
+    }
+
+    public static boolean isForegroundOnly() {
+        return foregroundOnly;
+    }
+
+    /** 隧道状态有变时，让主常驻通知（WatchService）重算「网络环境」一行。 */
+    private void refreshMainNotification() {
+        try {
+            com.dshgo.app.notify.SessionWatcher.INSTANCE.onTunnelChanged();
+        } catch (Throwable ignored) {}
+    }
+
+    private void refreshMainNotificationLater() {
+        mainHandler.post(new Runnable() {
+            @Override public void run() {
+                refreshMainNotification();
+            }
+        });
     }
 
     private android.net.ConnectivityManager.NetworkCallback underlyingCb;
@@ -149,7 +142,8 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
         if (ACTION_STOP.equals(action)) {
             stopped = true;
             tunnelEstablished = false;
-            cancelNotification();
+            foregroundOnly = false;
+            refreshMainNotification();
             commands.execute(() -> Tunnel.get(this).setWantRunning(false));
             close();
             stopSelf();
@@ -160,13 +154,11 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
             // tunnel: the control channel stays paused unless a service runs.
             foregroundOnly = true;
             Tunnel.get(this).ensureEngine();
-            showNotification();
-            startNoticeTicker();
+            refreshMainNotification();
             return START_NOT_STICKY;
         }
         foregroundOnly = false;
-        showNotification();
-        startNoticeTicker();
+        refreshMainNotificationLater();
         stopped = false;
         EventLog.event(this, "vpn.service", "start command, action=" + action);
         commands.execute(() -> {
@@ -274,7 +266,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
     @Override
     public void close() {
         tunnelEstablished = false;
-        refreshNotificationLater();
+        refreshMainNotificationLater();
         try {
             libtailscale.Libtailscale.serviceDisconnect(this);
         } catch (Exception ignored) {}
@@ -283,14 +275,14 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
     @Override
     public void disconnectVPN() {
         tunnelEstablished = false;
-        refreshNotificationLater();
+        refreshMainNotificationLater();
         stopSelf();
     }
 
     @Override
     public void updateVpnStatus(boolean up) {
-        // 引擎状态变化（包括外网断开/重连）时立即刷新常驻通知，不等下一拍。
-        refreshNotificationLater();
+        // 引擎状态变化（包括外网断开/重连）时立即刷新主通知的网络环境一行。
+        refreshMainNotificationLater();
     }
 
     // ------------------------------------------------ VpnService events
@@ -299,7 +291,18 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
     public void onDestroy() {
         stopped = true;
         tunnelEstablished = false;
-        cancelNotification();
+        foregroundOnly = false;
+        mainHandler.post(new Runnable() {
+            @Override public void run() {
+                refreshMainNotification();
+            }
+        });
+        try {
+            // 旧版本曾用 42 号发独立的「DSH 隧道」通知；升级后确保它不残留。
+            android.app.NotificationManager nm =
+                (android.app.NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(42);
+        } catch (Throwable ignored) {}
         if (underlyingCb != null) {
             try {
                 ((android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE))
@@ -315,7 +318,8 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
     public void onRevoke() {
         stopped = true;
         tunnelEstablished = false;
-        cancelNotification();
+        foregroundOnly = false;
+        refreshMainNotificationLater();
         commands.execute(() -> Tunnel.get(this).setWantRunning(false));
         close();
         stopSelf();
@@ -324,128 +328,10 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
 
     // -------------------------------------------------------- plumbing
 
-    private Notification buildNotification(TunnelNotice notice, PendingIntent pi) {
-        Notification.Builder b = Build.VERSION.SDK_INT >= 26
-            ? new Notification.Builder(this, CHANNEL)
-            : new Notification.Builder(this);
-        b.setSmallIcon(com.dshgo.app.R.drawable.ic_notify_f)
-            .setContentTitle(notice.title)
-            .setContentText(notice.text)
-            .setContentIntent(pi)
-            .setOngoing(true);
-        return b.build();
-    }
-
-    private PendingIntent contentIntent() {
-        return PendingIntent.getActivity(this, 0,
-            new Intent(this, MainActivity.class),
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-    }
-
-    private String currentBackendState() {
-        try {
-            return Tunnel.get(this).backendState();
-        } catch (Throwable t) {
-            return "";
-        }
-    }
-
-    private TunnelNotice currentNotice() {
-        return TunnelNotice.forState(
-            tunnelEstablished, currentBackendState(), foregroundOnly);
-    }
-
-    private void startNoticeTicker() {
-        noticeTickerRunning = true;
-        noticeHandler.removeCallbacks(noticeTicker);
-        noticeHandler.postDelayed(noticeTicker, NOTICE_REFRESH_MS);
-    }
-
-    private void refreshNotificationLater() {
-        if (!noticeTickerRunning) return;
-        noticeHandler.post(new Runnable() {
-            @Override public void run() {
-                if (noticeTickerRunning) refreshNotification();
-            }
-        });
-    }
-
     /** TsBuilder 是静态内部类，只能通过 Context 回调所属服务实例。 */
     private static void refreshOwnerLater(android.content.Context ctx) {
         if (ctx instanceof TailscaleVpnService) {
-            ((TailscaleVpnService) ctx).refreshNotificationLater();
-        }
-    }
-
-    /** 按真实状态更新已展示的前台通知；文案没变就不打扰系统。 */
-    private void refreshNotification() {
-        if (!foregroundShown) return;
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm == null) return;
-        TunnelNotice notice = currentNotice();
-        if (notice.title.equals(lastNoticeTitle) && notice.text.equals(lastNoticeText)) return;
-        lastNoticeTitle = notice.title;
-        lastNoticeText = notice.text;
-        try {
-            nm.notify(NOTIFICATION_ID, buildNotification(notice, contentIntent()));
-            EventLog.event(this, "vpn.fgs", "notice: " + notice.title);
-        } catch (Throwable t) {
-            EventLog.event(this, "vpn.fgs", "notice update failed: " + t.getClass().getSimpleName());
-        }
-    }
-
-    private void cancelNotification() {
-        noticeTickerRunning = false;
-        noticeHandler.removeCallbacks(noticeTicker);
-        foregroundShown = false;
-        lastNoticeTitle = "";
-        lastNoticeText = "";
-        try {
-            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-            if (nm != null) nm.cancel(NOTIFICATION_ID);
-        } catch (Throwable ignored) {}
-    }
-
-    private void showNotification() {
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (nm == null) return;
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL, "DSH 隧道",
-                NotificationManager.IMPORTANCE_LOW);
-            ch.setShowBadge(false);
-            nm.createNotificationChannel(ch);
-        }
-        PendingIntent pi = contentIntent();
-        TunnelNotice notice = currentNotice();
-        Notification notification = buildNotification(notice, pi);
-        try {
-            // Android 14+ 起 startForeground 必须带类型，否则抛 MissingForegroundServiceTypeException。
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIFICATION_ID, notification,
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-            } else {
-                startForeground(NOTIFICATION_ID, notification);
-            }
-            foregroundShown = true;
-            lastNoticeTitle = notice.title;
-            lastNoticeText = notice.text;
-            EventLog.event(this, "vpn.fgs", "ok type=specialUse");
-        } catch (Throwable t) {
-            // 前台通知失败不该让整个 App 崩：隧道即使没有常驻通知也能继续跑一会儿，
-            // 真正的问题留给 UI 的「隧道状态」去显示。
-            EventLog.event(this, "vpn.fgs", "specialUse failed: " + t.getClass().getSimpleName());
-            Diagnostics.event(this, 9, 0, 0);
-            // 有些 ROM 对 specialUse 有额外策略，退一步用两参重载（系统按清单里的类型推导）。
-            try {
-                startForeground(NOTIFICATION_ID, notification);
-                foregroundShown = true;
-                lastNoticeTitle = notice.title;
-                lastNoticeText = notice.text;
-                EventLog.event(this, "vpn.fgs", "fallback 2-arg ok");
-            } catch (Throwable ignored) {
-                EventLog.event(this, "vpn.fgs", "fallback 2-arg failed: "
-                    + ignored.getClass().getSimpleName());
-            }
+            ((TailscaleVpnService) ctx).refreshMainNotificationLater();
         }
     }
 
