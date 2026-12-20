@@ -1,6 +1,6 @@
 {
-  "version": "4.5.8-beck",
+  "version": "4.5.9-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "小组件顶部更紧凑；工作区页第一项新增「最近活动」，汇总查看跨工作区最近一小时活跃与正在运行的会话；去除卡片描边，修复左上角边缘亮线；选中工作区后自动返回会话页"
+  "notes": "隧道通知改为按真实连接状态显示：只有本应用 TUN 已建立且 Tailscale 后端 Running 才显示「已连接」；未连接、连接中、需要登录分别提示，状态变化自动刷新"
 }
