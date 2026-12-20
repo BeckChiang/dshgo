@@ -8,8 +8,6 @@
   每个语义名在这里给浅色值，深色值在 values-night/colors.xml。
 -->
 <resources>
-    <!-- 应用图标底：官方 logo 是白底上的灰 F + 蓝色块，背景就用白，前景走 mipmap 位图。 -->
-    <color name="ic_launcher_bg">#FFFFFFFF</color>
     <!-- 卡片 -->
     <color name="wg_card">#FFFFFFFF</color>
     <color name="wg_card_border">#FFE6E9EF</color>

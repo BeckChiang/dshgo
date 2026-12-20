@@ -1,17 +1,90 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 品牌 F（手描轮廓 525×604，与源图 IoU 0.999）：灰 #9FA3A4 ×2 + 蓝 #268DCF。界面内与启动图标同形。 -->
+<!--
+  界面内的品牌标记：与启动图标同款的「深空蓝渐变圆角底 + 银白/青蓝 F」。
+  F 仍是原来手描的三块轮廓（逐点一致），只把平涂灰蓝升级成渐变质感；
+  圆角底用 25.2/108 的圆角矩形路径，外加两层径向柔光。尺寸由调用方决定。
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#FF9FA3A4"
-        android:pathData="M33.32 24.84 L32.33 25.29 L31.77 25.84 L31.44 26.40 L31.22 27.39 L31.22 39.37 L31.33 40.14 L31.66 40.92 L32.44 41.69 L33.77 42.14 L65.58 42.14 L66.47 41.92 L75.01 36.71 L75.78 35.93 L76.01 35.49 L76.23 34.71 L76.23 27.17 L75.78 25.95 L75.12 25.29 L74.12 24.84 Z" />
-    <path
-        android:fillColor="#FF9FA3A4"
-        android:pathData="M33.77 46.13 L32.44 46.57 L31.66 47.35 L31.33 48.12 L31.22 48.90 L31.22 77.06 L31.44 78.17 L31.66 78.61 L32.44 79.39 L37.20 81.49 L41.75 82.82 L45.52 83.49 L46.96 83.49 L47.63 83.27 L48.51 82.49 L48.84 81.94 L49.07 81.05 L49.07 48.68 L48.62 47.35 L47.85 46.57 L46.52 46.13 Z" />
-    <path
-        android:fillColor="#FF268DCF"
-        android:pathData="M54.61 46.13 L53.72 46.35 L53.17 46.68 L52.61 47.24 L52.17 48.24 L52.17 61.32 L52.73 62.54 L53.39 63.09 L54.17 63.42 L63.48 63.42 L63.92 63.31 L75.23 56.33 L75.90 55.55 L76.23 54.55 L76.23 48.57 L76.01 47.68 L75.34 46.79 L74.34 46.24 L73.68 46.13 Z" />
+    <!-- 渐变蓝底 + 圆角 -->
+    <path android:pathData="M25.2,0 H82.8 A25.2,25.2 0 0 1 108,25.2 V82.8 A25.2,25.2 0 0 1 82.8,108 H25.2 A25.2,25.2 0 0 1 0,82.8 V25.2 A25.2,25.2 0 0 1 25.2,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="4" android:startY="0"
+                android:endX="104" android:endY="108">
+                <item android:offset="0.0" android:color="#FF2638B4" />
+                <item android:offset="0.42" android:color="#FF182777" />
+                <item android:offset="1.0" android:color="#FF080D28" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 左上主柔光 -->
+    <path android:pathData="M25.2,0 H82.8 A25.2,25.2 0 0 1 108,25.2 V82.8 A25.2,25.2 0 0 1 82.8,108 H25.2 A25.2,25.2 0 0 1 0,82.8 V25.2 A25.2,25.2 0 0 1 25.2,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="50" android:centerY="40"
+                android:gradientRadius="58">
+                <item android:offset="0.0" android:color="#7A3F63FF" />
+                <item android:offset="0.6" android:color="#1F3F63FF" />
+                <item android:offset="1.0" android:color="#003F63FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 右下青色氛围光 -->
+    <path android:pathData="M25.2,0 H82.8 A25.2,25.2 0 0 1 108,25.2 V82.8 A25.2,25.2 0 0 1 82.8,108 H25.2 A25.2,25.2 0 0 1 0,82.8 V25.2 A25.2,25.2 0 0 1 25.2,0 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="79" android:centerY="69"
+                android:gradientRadius="36">
+                <item android:offset="0.0" android:color="#4D0FB4F0" />
+                <item android:offset="1.0" android:color="#000FB4F0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 顶部横条 + 左竖条：银白纵向渐变（路径与原图标逐点一致） -->
+    <path android:pathData="M33.32 24.84 L32.33 25.29 L31.77 25.84 L31.44 26.40 L31.22 27.39 L31.22 39.37 L31.33 40.14 L31.66 40.92 L32.44 41.69 L33.77 42.14 L65.58 42.14 L66.47 41.92 L75.01 36.71 L75.78 35.93 L76.01 35.49 L76.23 34.71 L76.23 27.17 L75.78 25.95 L75.12 25.29 L74.12 24.84 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54" android:startY="24"
+                android:endX="54" android:endY="84">
+                <item android:offset="0.0" android:color="#FFFFFFFF" />
+                <item android:offset="0.5" android:color="#FFF1F6FF" />
+                <item android:offset="1.0" android:color="#FFC4D4F8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:pathData="M33.77 46.13 L32.44 46.57 L31.66 47.35 L31.33 48.12 L31.22 48.90 L31.22 77.06 L31.44 78.17 L31.66 78.61 L32.44 79.39 L37.20 81.49 L41.75 82.82 L45.52 83.49 L46.96 83.49 L47.63 83.27 L48.51 82.49 L48.84 81.94 L49.07 81.05 L49.07 48.68 L48.62 47.35 L47.85 46.57 L46.52 46.13 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="54" android:startY="24"
+                android:endX="54" android:endY="84">
+                <item android:offset="0.0" android:color="#FFFFFFFF" />
+                <item android:offset="0.5" android:color="#FFF1F6FF" />
+                <item android:offset="1.0" android:color="#FFC4D4F8" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 蓝色强调条：青 → 蓝斜向渐变 -->
+    <path android:pathData="M54.61 46.13 L53.72 46.35 L53.17 46.68 L52.61 47.24 L52.17 48.24 L52.17 61.32 L52.73 62.54 L53.39 63.09 L54.17 63.42 L63.48 63.42 L63.92 63.31 L75.23 56.33 L75.90 55.55 L76.23 54.55 L76.23 48.57 L76.01 47.68 L75.34 46.79 L74.34 46.24 L73.68 46.13 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="51" android:startY="45"
+                android:endX="77" android:endY="64">
+                <item android:offset="0.0" android:color="#FF8CF3FF" />
+                <item android:offset="0.38" android:color="#FF40D4FF" />
+                <item android:offset="0.78" android:color="#FF239BFF" />
+                <item android:offset="1.0" android:color="#FF3273FF" />
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>

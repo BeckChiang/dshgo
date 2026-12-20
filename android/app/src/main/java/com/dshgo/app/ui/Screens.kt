@@ -544,25 +544,17 @@ private fun ErrorNote(message: String) {
     }
 }
 
-/** 品牌标记：渐变圆角方块 + 终端提示符，和启动图标一致。 */
+/** 品牌标记：深空蓝渐变圆角底 + 银白/青蓝 F，和启动图标是同一枚。 */
 @Composable
 private fun BrandMark(size: Int = 62) {
-    Box(
-        modifier = Modifier
-            .size(size.dp)
-            .clip(RoundedCornerShape((size * 0.28f).dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
-        contentAlignment = Alignment.Center,
-    ) {
-        // 品牌 F：由 logo 手描轮廓生成的三块矢量，颜色就是 logo 本身的灰 + 蓝，
-        // 所以这里 tint 用 Color.Unspecified —— 不能让主题色把它盖掉。
-        Icon(
-            painter = painterResource(R.drawable.ic_brand_f),
-            contentDescription = null,
-            tint = androidx.compose.ui.graphics.Color.Unspecified,
-            modifier = Modifier.size(size.dp),
-        )
-    }
+    // 整枚徽标（底 + 圆角 + 渐变）都在 ic_brand_f 矢量里，这里不再套外框；
+    // tint 用 Color.Unspecified —— 不能让主题色把渐变盖成单色块。
+    Icon(
+        painter = painterResource(R.drawable.ic_brand_f),
+        contentDescription = null,
+        tint = androidx.compose.ui.graphics.Color.Unspecified,
+        modifier = Modifier.size(size.dp),
+    )
 }
 
 private fun Color8(v: Int) = androidx.compose.ui.graphics.Color(0xFF000000.toInt() or v)
@@ -2254,7 +2246,7 @@ fun ConnectionsScreen(
                 Icon(
                     painter = painterResource(R.drawable.ic_brand_f),
                     contentDescription = null,
-                    // 品牌标记自带 logo 的灰 + 蓝，交给主题着色就变成单色块了
+                    // 品牌标记自带新图标的渐变蓝底与银白/青蓝 F，交给主题着色会变成单色块
                     tint = androidx.compose.ui.graphics.Color.Unspecified,
                     modifier = Modifier.size(26.dp),
                 )

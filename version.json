@@ -1,6 +1,6 @@
 {
-  "version": "4.5.11-beck",
+  "version": "4.5.12-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "离线不再一直显示「正在加载」：小组件改为变化驱动推送，局域网与 Tailscale 都连不上时保留已缓存的会话列表；定时任务小组件同步修复"
+  "notes": "图标焕新：沿用原来的三块 F 轮廓，换成深空蓝渐变底 + 银白/青蓝渐变立体字标，新增新版渐变品牌徽标；同步所有密度启动图标、自适应背景/前景与主题单色图标"
 }
