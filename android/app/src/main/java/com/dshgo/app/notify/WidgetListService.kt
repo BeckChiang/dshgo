@@ -132,7 +132,7 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
          * 当前选中的是真实工作区时列出它的全部会话（不按最近一小时过滤）；
          * 选中的是工作区页第一项「最近活动」时，改为跨工作区列出最近一小时活跃/正在运行的会话。
          */
-        fun load(ctx: Context): List<Row> {
+        fun load(ctx: Context, now: Long = System.currentTimeMillis()): List<Row> {
             val state = WidgetStateStore.load(ctx) ?: return emptyList()
             // 排序：审批 > 运行中 > 置顶 > 一般。运行中永远压在置顶前面 ——
             // 「置顶」表达的是关注度，「运行中」表达的是现在正在发生，后者更该先看到。
@@ -141,7 +141,7 @@ class SessionFactory(private val ctx: Context) : RemoteViewsService.RemoteViewsF
             // getViewAt 读实时状态、load() 读快照，两处不一致就会这样。
             val live = SessionWatcher.liveRunningIds()
             if (WidgetStateStore.isRecentActivity(ctx, state)) {
-                return recentRows(state, live)
+                return recentRows(state, live, now)
             }
             val selected = WidgetStateStore.currentWorkspaceId(ctx, state)
             val workspace = state.workspace(selected) ?: return emptyList()

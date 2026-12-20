@@ -38,7 +38,7 @@ class WorkspaceFactory(
     private val appWidgetId: Int,
 ) : RemoteViewsService.RemoteViewsFactory {
 
-    private data class Item(
+    data class Item(
         val id: String,
         val title: String,
         val meta: String,
@@ -50,43 +50,7 @@ class WorkspaceFactory(
     override fun onCreate() = Unit
 
     override fun onDataSetChanged() {
-        val state = WidgetStateStore.load(ctx)
-        if (state == null) {
-            items = emptyList()
-            return
-        }
-        val recentSelected = WidgetStateStore.isRecentActivity(ctx, state)
-        val selected = if (recentSelected) {
-            WidgetStateStore.RECENT_ACTIVITY_ID
-        } else {
-            WidgetStateStore.currentWorkspaceId(ctx, state)
-        }
-        // 「最近活动」：跨工作区最近一小时活跃/正在运行的会话，排在第一个方便随时切回。
-        val active = state.activeAll().orEmpty()
-        val live = SessionWatcher.liveRunningIds()
-        val running = active.count { it.running || live.contains(it.id) }
-        val recentMeta = when {
-            recentSelected && running > 0 ->
-                ctx.getString(R.string.widget_ws_meta_selected_recent_running, active.size, running)
-            recentSelected -> ctx.getString(R.string.widget_ws_meta_selected_recent, active.size)
-            running > 0 -> ctx.getString(R.string.widget_ws_meta_recent_running, active.size, running)
-            else -> ctx.getString(R.string.widget_ws_meta_recent, active.size)
-        }
-        val recentItem = Item(
-            id = WidgetStateStore.RECENT_ACTIVITY_ID,
-            title = ctx.getString(R.string.widget_recent_activity),
-            meta = recentMeta,
-            selected = recentSelected,
-        )
-        items = listOf(recentItem) + state.workspaces.map { ws ->
-            val count = ws.sessionCount.coerceAtLeast(ws.sessions.size)
-            val meta = if (ws.id == selected) {
-                ctx.getString(R.string.widget_ws_meta_selected, count)
-            } else {
-                ctx.getString(R.string.widget_ws_meta, count)
-            }
-            Item(ws.id, ws.title.ifBlank { ws.id }, meta, ws.id == selected)
-        }
+        items = loadItems(ctx)
     }
 
     override fun onDestroy() {
@@ -115,4 +79,46 @@ class WorkspaceFactory(
     override fun getItemId(position: Int): Long = position.toLong()
 
     override fun hasStableIds(): Boolean = false
+
+    companion object {
+        /**
+         * 读出工作区页要显示的全部行：第一项固定「最近活动」，其后是真实工作区。
+         * 桌面通知刷新与 provider 判断「列表变没变」共用这一份，避免两处算出不同的行。
+         */
+        fun loadItems(ctx: Context, now: Long = System.currentTimeMillis()): List<Item> {
+            val state = WidgetStateStore.load(ctx) ?: return emptyList()
+            val recentSelected = WidgetStateStore.isRecentActivity(ctx, state)
+            val selected = if (recentSelected) {
+                WidgetStateStore.RECENT_ACTIVITY_ID
+            } else {
+                WidgetStateStore.currentWorkspaceId(ctx, state)
+            }
+            // 「最近活动」：跨工作区最近一小时活跃/正在运行的会话，排在第一个方便随时切回。
+            val active = state.activeAll(now).orEmpty()
+            val live = SessionWatcher.liveRunningIds()
+            val running = active.count { it.running || live.contains(it.id) }
+            val recentMeta = when {
+                recentSelected && running > 0 ->
+                    ctx.getString(R.string.widget_ws_meta_selected_recent_running, active.size, running)
+                recentSelected -> ctx.getString(R.string.widget_ws_meta_selected_recent, active.size)
+                running > 0 -> ctx.getString(R.string.widget_ws_meta_recent_running, active.size, running)
+                else -> ctx.getString(R.string.widget_ws_meta_recent, active.size)
+            }
+            val recentItem = Item(
+                id = WidgetStateStore.RECENT_ACTIVITY_ID,
+                title = ctx.getString(R.string.widget_recent_activity),
+                meta = recentMeta,
+                selected = recentSelected,
+            )
+            return listOf(recentItem) + state.workspaces.map { ws ->
+                val count = ws.sessionCount.coerceAtLeast(ws.sessions.size)
+                val meta = if (ws.id == selected) {
+                    ctx.getString(R.string.widget_ws_meta_selected, count)
+                } else {
+                    ctx.getString(R.string.widget_ws_meta, count)
+                }
+                Item(ws.id, ws.title.ifBlank { ws.id }, meta, ws.id == selected)
+            }
+        }
+    }
 }

@@ -31,11 +31,7 @@ class ScheduleFactory(private val ctx: Context) : RemoteViewsService.RemoteViews
     override fun onCreate() = Unit
 
     override fun onDataSetChanged() {
-        items = runCatching {
-            WidgetStateStore.load(ctx)?.schedules.orEmpty()
-                // 已结束/已删除的任务不再显示：宿主编剧端可能还留了一条 status=ended 的记录。
-                .filter { it.status != "ended" && it.status != "deleted" }
-        }.getOrDefault(emptyList())
+        items = loadItems(ctx)
     }
 
     override fun onDestroy() {
@@ -73,41 +69,46 @@ class ScheduleFactory(private val ctx: Context) : RemoteViewsService.RemoteViews
 
     override fun hasStableIds(): Boolean = false
 
-    /** 右侧时间：暂停/结束优先，其余按「已过期 / 今天 15:30 / 明天 09:00 / 3 天后 / 11-12」给最短可读写法。 */
-    private fun whenText(item: WidgetState.Schedule): String {
-        if (item.status == "paused") return "已暂停"
-        if (item.status == "ended") return "已结束"
-        val whenUtc = parse(item.scheduledAt) ?: return ""
-        val local = whenUtc.withZoneSameInstant(ZoneId.systemDefault())
-        val now = ZonedDateTime.now()
-        val minutes = ChronoUnit.MINUTES.between(now, local)
-        if (minutes < 0) return "已过期"
-        if (minutes < 60) return "${minutes.coerceAtLeast(1)} 分钟后"
-        if (local.toLocalDate() == now.toLocalDate()) return local.format(TIME)
-        val days = ChronoUnit.DAYS.between(now.toLocalDate(), local.toLocalDate())
-        return when (days) {
-            0L -> local.format(TIME)
-            1L -> "明天 ${local.format(TIME)}"
-            in 2L..6L -> "$days 天后"
-            else -> local.format(MONTH_DAY)
+    companion object {
+        /** 列表要显示的任务：已结束/已删除的不显示（宿主编剧端可能还留了一条 status=ended 的记录）。 */
+        fun loadItems(ctx: Context): List<WidgetState.Schedule> = runCatching {
+            WidgetStateStore.load(ctx)?.schedules.orEmpty()
+                .filter { it.status != "ended" && it.status != "deleted" }
+        }.getOrDefault(emptyList())
+
+        /** 右侧时间：暂停/结束优先，其余按「已过期 / 今天 15:30 / 明天 09:00 / 3 天后 / 11-12」给最短可读写法。 */
+        fun whenText(item: WidgetState.Schedule, now: ZonedDateTime = ZonedDateTime.now()): String {
+            if (item.status == "paused") return "已暂停"
+            if (item.status == "ended") return "已结束"
+            val whenUtc = parse(item.scheduledAt) ?: return ""
+            val local = whenUtc.withZoneSameInstant(ZoneId.systemDefault())
+            val minutes = ChronoUnit.MINUTES.between(now, local)
+            if (minutes < 0) return "已过期"
+            if (minutes < 60) return "${minutes.coerceAtLeast(1)} 分钟后"
+            if (local.toLocalDate() == now.toLocalDate()) return local.format(TIME)
+            val days = ChronoUnit.DAYS.between(now.toLocalDate(), local.toLocalDate())
+            return when (days) {
+                0L -> local.format(TIME)
+                1L -> "明天 ${local.format(TIME)}"
+                in 2L..6L -> "$days 天后"
+                else -> local.format(MONTH_DAY)
+            }
         }
-    }
 
-    /** 第二行：工作区 · 会话。缺哪个就少哪个，都没有则整行隐藏。 */
-    private fun metaText(item: WidgetState.Schedule): String {
-        val parts = listOfNotNull(
-            item.workspaceTitle?.takeIf { it.isNotBlank() },
-            item.sessionTitle?.takeIf { it.isNotBlank() },
-        )
-        return parts.joinToString(" · ")
-    }
+        /** 第二行：工作区 · 会话。缺哪个就少哪个，都没有则整行隐藏。 */
+        fun metaText(item: WidgetState.Schedule): String {
+            val parts = listOfNotNull(
+                item.workspaceTitle?.takeIf { it.isNotBlank() },
+                item.sessionTitle?.takeIf { it.isNotBlank() },
+            )
+            return parts.joinToString(" · ")
+        }
 
-    private fun parse(raw: String?): ZonedDateTime? {
-        if (raw.isNullOrBlank()) return null
-        return runCatching { Instant.parse(raw).atZone(ZoneId.of("UTC")) }.getOrNull()
-    }
+        private fun parse(raw: String?): ZonedDateTime? {
+            if (raw.isNullOrBlank()) return null
+            return runCatching { Instant.parse(raw).atZone(ZoneId.of("UTC")) }.getOrNull()
+        }
 
-    private companion object {
         val TIME: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
         val MONTH_DAY: DateTimeFormatter = DateTimeFormatter.ofPattern("M-d", Locale.getDefault())
     }

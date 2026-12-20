@@ -21,6 +21,27 @@ import com.dshgo.app.data.WidgetState
 import com.dshgo.app.data.WidgetStateStore
 import java.util.Locale
 
+/** 一次推送要画到桌面上的全部内容；与 [DshWidgetProvider] 的签名比较配合，内容没变就不重复推送。 */
+private data class WidgetViewSpec(
+    val balanceVisible: Boolean,
+    val balanceText: String,
+    val workspaceText: String,
+    val page: String,
+    val padIndex: Int,
+    val activityVisible: Boolean,
+    val activityText: String,
+    val fallbackText: String,
+    val runningText: String?,
+    val footerVisible: Boolean,
+    val footerText: String,
+) {
+    fun staticKey(): String = listOf(
+        balanceVisible, balanceText, workspaceText, page, padIndex,
+        activityVisible, activityText, fallbackText, runningText ?: "\u0000",
+        footerVisible, footerText,
+    ).joinToString("\u001f")
+}
+
 /**
  * 主屏小组件（3×2 会话版）：一眼看到「哪个工作区、几条会话、各占多少上下文、余额」。
  *
@@ -44,8 +65,9 @@ class DshWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(ctx: Context, manager: AppWidgetManager, ids: IntArray) {
         val summary = SessionWatcher.summary.value
         val state = WidgetStateStore.load(ctx)
-        // 统一走 pushAll：更新视图 → 通知列表 → 再补一发延迟重绘广播。
-        pushAll(ctx, summary, state)
+        // 统一走 pushAll：系统要求重绘（刚放到桌面/重启/尺寸变化）时强制推一次，
+        // 更新视图 → 必要时通知列表 → 再补一发延迟重绘广播。
+        pushAll(ctx, summary, state, force = true)
 
         // 小组件刚被放到桌面（或系统刷新）时，确保状态是活的：
         // 用户可能刚重装、刚重启，SessionWatcher 还没起来。随后顺手拉一次快照
@@ -58,7 +80,11 @@ class DshWidgetProvider : AppWidgetProvider() {
         // 列表重绘的延迟广播：部分启动器会吞掉紧跟在 updateAppWidget 后面的那次
         // notifyAppWidgetViewDataChanged，表现为「切了工作区/数据到了，要再点一下才变」。
         if (intent.action == ACTION_REDRAW_LISTS) {
-            redrawLists(ctx, scheduleAgain = false)
+            notifyLists(
+                ctx,
+                intent.getIntArrayExtra(EXTRA_REDRAW_SESSION_IDS),
+                intent.getIntArrayExtra(EXTRA_REDRAW_WORKSPACE_IDS),
+            )
             return
         }
         // 点右上角刷新：先把缓存画一遍（立刻有反应），再强制拉新数据。
@@ -110,6 +136,10 @@ class DshWidgetProvider : AppWidgetProvider() {
         // 实例被删掉后清掉它的翻页状态，避免 id 复用后一放上桌面就停在工作区页。
         appWidgetIds.forEach {
             WidgetStateStore.clearPage(ctx, it)
+            synchronized(pushLock) {
+                staticKeys.remove(it)
+                listKeys.remove(it)
+            }
         }
         super.onDeleted(ctx, appWidgetIds)
     }
@@ -137,157 +167,182 @@ class DshWidgetProvider : AppWidgetProvider() {
         /** 延迟重绘列表的显式广播（只重发 data-changed，不重新拉网络）。 */
         private const val ACTION_REDRAW_LISTS = "com.dshgo.app.widget.REDRAW_LISTS"
 
+        private const val EXTRA_REDRAW_SESSION_IDS = "redraw_session_ids"
+        private const val EXTRA_REDRAW_WORKSPACE_IDS = "redraw_workspace_ids"
+
+        /** 每个实例上一次真正推给桌面的静态内容签名。相同就不重复 updateAppWidget。 */
+        private val staticKeys = HashMap<Int, String>()
+
+        /** 每个实例上一次真正通知过集合刷新的列表签名。 */
+        private val listKeys = HashMap<Int, ListSig>()
+
+        /** 串行化「比较签名 → 推送」，避免主线程与 IO 线程同时推送同一实例。 */
+        private val pushLock = Any()
+
         /**
          * 把状态推给桌面上所有实例。
          *
          * 用户没放过小组件时直接返回 —— 不做任何事，代价可忽略。
+         *
+         * ★ 变化驱动：只有显示内容真的变了才调 `updateAppWidget`，
+         *   只有列表数据真的变了才调 `notifyAppWidgetViewDataChanged`。
+         *   以前每 8 秒（事件流脉搏）无脑推一次并通知集合重建，桌面每次都会
+         *   清空行缓存重新向 RemoteViewsService 要数据，行上先亮出系统默认的
+         *   「正在加载…」占位；两个通道都断着时没有任何新数据，这个循环却一直转，
+         *   于是离线时桌面反复甚至一直停在「正在加载」。缓存一直都在，不该被
+         *   自己一遍遍清掉。
          */
-        fun update(ctx: Context, summary: SessionWatcher.Summary) {
+        fun update(ctx: Context, summary: SessionWatcher.Summary, force: Boolean = false) {
             runCatching {
-                pushAll(ctx, summary, WidgetStateStore.load(ctx))
+                pushAll(ctx, summary, WidgetStateStore.load(ctx), force)
             }
         }
 
-        private fun pushAll(ctx: Context, summary: SessionWatcher.Summary, state: WidgetState?) {
+        private fun pushAll(
+            ctx: Context,
+            summary: SessionWatcher.Summary,
+            state: WidgetState?,
+            force: Boolean = false,
+        ) {
             runCatching {
                 val manager = AppWidgetManager.getInstance(ctx) ?: return
                 val ids = manager.getAppWidgetIds(
                     ComponentName(ctx, DshWidgetProvider::class.java),
                 )
                 if (ids.isEmpty()) return
-                ids.forEach { manager.updateAppWidget(it, buildViews(ctx, summary, state, it)) }
-                redrawLists(ctx)
-            }
-        }
-
-        /**
-         * 通知集合视图重建。立即通知一次（快启动器马上生效），再补发一条延迟广播
-         * （绕开 updateAppWidget 与 notifyAppWidgetViewDataChanged 的竞态）。
-         */
-        private fun redrawLists(ctx: Context, scheduleAgain: Boolean = true) {
-            runCatching {
-                val manager = AppWidgetManager.getInstance(ctx) ?: return
-                val ids = manager.getAppWidgetIds(ComponentName(ctx, DshWidgetProvider::class.java))
-                if (ids.isEmpty()) return
-                manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_list)
-                manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_ws_list)
-                if (scheduleAgain) {
-                    val i = Intent(ctx, DshWidgetProvider::class.java)
-                        .setAction(ACTION_REDRAW_LISTS)
-                        .setData(Uri.parse("dshgo://redraw/${System.nanoTime()}"))
-                    ctx.sendBroadcast(i)
+                val now = System.currentTimeMillis()
+                val live = SessionWatcher.liveRunningIds()
+                // 相对时间每分钟都在走：只有刚成功连上（在线）时才让它推动列表重建；
+                // 离线时缓存视图保持原样，不因时间文案变化去打扰桌面。
+                val healthy = WidgetRefresher.lastOutcome == WidgetRefresher.Outcome.Ok
+                val sessionsSig = sessionSignature(ctx, live, now)
+                val workspacesSig = workspaceSignature(ctx, now)
+                val changedSessions = ArrayList<Int>()
+                val changedWorkspaces = ArrayList<Int>()
+                synchronized(pushLock) {
+                    ids.forEach { id ->
+                        val spec = computeSpec(ctx, summary, state, id)
+                        val key = spec.staticKey()
+                        if (force || staticKeys[id] != key) {
+                            manager.updateAppWidget(id, buildViews(ctx, spec, id))
+                            staticKeys[id] = key
+                        }
+                        val onWorkspaces = spec.page == WidgetStateStore.PAGE_WORKSPACES
+                        val sig = if (onWorkspaces) workspacesSig else sessionsSig
+                        val prev = listKeys[id]
+                        if (shouldNotifyList(prev, sig, healthy, force)) {
+                            listKeys[id] = sig
+                            if (onWorkspaces) changedWorkspaces.add(id) else changedSessions.add(id)
+                        }
+                    }
+                }
+                notifyLists(ctx, changedSessions.toIntArray(), changedWorkspaces.toIntArray())
+                if (changedSessions.isNotEmpty() || changedWorkspaces.isNotEmpty()) {
+                    // 部分启动器会吞掉紧跟在 updateAppWidget 后面的那次通知，再补一发延迟广播。
+                    scheduleRedraw(ctx, changedSessions.toIntArray(), changedWorkspaces.toIntArray())
                 }
             }
         }
 
-        private fun buildViews(
+        private fun notifyLists(ctx: Context, sessionIds: IntArray?, workspaceIds: IntArray?) {
+            runCatching {
+                val manager = AppWidgetManager.getInstance(ctx) ?: return
+                if (sessionIds != null && sessionIds.isNotEmpty()) {
+                    manager.notifyAppWidgetViewDataChanged(sessionIds, R.id.widget_list)
+                }
+                if (workspaceIds != null && workspaceIds.isNotEmpty()) {
+                    manager.notifyAppWidgetViewDataChanged(workspaceIds, R.id.widget_ws_list)
+                }
+            }
+        }
+
+        private fun scheduleRedraw(ctx: Context, sessionIds: IntArray, workspaceIds: IntArray) {
+            runCatching {
+                val i = Intent(ctx, DshWidgetProvider::class.java)
+                    .setAction(ACTION_REDRAW_LISTS)
+                    .setData(Uri.parse("dshgo://redraw/${System.nanoTime()}"))
+                    .putExtra(EXTRA_REDRAW_SESSION_IDS, sessionIds)
+                    .putExtra(EXTRA_REDRAW_WORKSPACE_IDS, workspaceIds)
+                ctx.sendBroadcast(i)
+            }
+        }
+
+        /** 会话列表的结构签名与相对时间标签；结构变了才必须重建，标签只在线时跟随。 */
+        private fun sessionSignature(ctx: Context, live: Set<String>, now: Long): ListSig {
+            val rows = SessionFactory.load(ctx, now)
+            val struct = StringBuilder("S")
+            val labels = StringBuilder("L")
+            rows.forEachIndexed { index, row ->
+                val running = row.running || live.contains(row.id)
+                struct.append('\n').append(index)
+                    .append('|').append(row.id)
+                    .append('|').append(row.title)
+                    .append('|').append(row.summary.orEmpty().trim())
+                    .append('|').append(row.alert)
+                    .append('|').append(running)
+                    .append('|').append(row.showRelativeTime)
+                if (row.showRelativeTime) {
+                    labels.append('\n').append(index).append('|')
+                        .append(relativeTimeLabel(now, row.lastActiveAt))
+                } else {
+                    struct.append('|').append(row.contextPercent?.let { "$it%" } ?: "—")
+                }
+            }
+            return ListSig(struct.toString(), labels.toString())
+        }
+
+        /** 工作区页的列表签名（行内容由 [WorkspaceFactory.loadItems] 统一生成）。 */
+        private fun workspaceSignature(ctx: Context, now: Long): ListSig {
+            val items = WorkspaceFactory.loadItems(ctx, now)
+            val struct = StringBuilder("W")
+            items.forEach { item ->
+                struct.append('\n').append(item.id)
+                    .append('|').append(item.title)
+                    .append('|').append(item.meta)
+                    .append('|').append(item.selected)
+            }
+            return ListSig(struct.toString(), "")
+        }
+
+        /** 一次推送要画到桌面上的全部内容。先算出来再比签名，避免「以为没变其实变了」。 */
+        private fun computeSpec(
             ctx: Context,
             summary: SessionWatcher.Summary,
             state: WidgetState?,
             appWidgetId: Int,
-        ): RemoteViews = RemoteViews(ctx.packageName, R.layout.widget_dsh).apply {
-
+        ): WidgetViewSpec {
             // 余额：sources 说拿不到就整块隐藏。一个错的钱数比没有钱数更糟。
             val balance = state?.balance
             val balanceSource = state?.sources?.get("balance") ?: "ok"
             val showBalance = balance != null && balanceSource == "ok"
             val balanceText = if (showBalance && balance != null) money(balance) else ""
-            // 注意要隐藏真正显示数字的那个 TextView；以前设的是已废弃的 balance_box，余额过期后还会留着旧数字。
-            if (showBalance) {
-                setViewVisibility(R.id.widget_balance_value, View.VISIBLE)
-                setTextViewText(R.id.widget_balance_value, balanceText)
-            } else {
-                setViewVisibility(R.id.widget_balance_value, View.GONE)
-            }
 
-            val workspaces = state?.workspaces.orEmpty()
             val hasActiveSource = state?.hasActiveSource == true
             val recentActivity = state != null && WidgetStateStore.isRecentActivity(ctx, state)
             val currentWorkspace = state?.let { st ->
                 val id = WidgetStateStore.currentWorkspaceId(ctx, st)
                 st.workspaces.firstOrNull { it.id == id }
             }
+            // 工作区名称只展示、不绑定点击：切工作区必须经过鲸鱼 → 工作区列表。
+            val workspaceText = if (recentActivity) {
+                ctx.getString(R.string.widget_recent_activity)
+            } else {
+                currentWorkspace?.title?.ifBlank { null } ?: "DSH"
+            }
 
-            // 工作区切换只保留鲸鱼这一个入口：鲸鱼旁边显示当前工作区名称，
-            // 点鲸鱼进工作区列表选择，列表页返回会话页。头部不再放一排小胶囊，
-            // 避免多个小热区互相抢点击，也避免「点胶囊直接切走工作区」的误触。
-            // 名称本身只展示、不绑定点击：切工作区必须经过鲸鱼 → 工作区列表。
-            setViewVisibility(R.id.widget_workspace, View.VISIBLE)
-            setTextViewText(
-                R.id.widget_workspace,
-                if (recentActivity) {
-                    ctx.getString(R.string.widget_recent_activity)
-                } else {
-                    currentWorkspace?.title?.ifBlank { null } ?: "DSH"
-                },
-            )
-            // ★ 不再给 widget_root 绑定任何点击：以前整卡点哪都打开 App，
-            //   误触远多于有意进入；现在只有点会话行/工作区行才进入 App。
-            setOnClickPendingIntent(R.id.widget_refresh, refreshTap(ctx, 60))
-
-            // 会话列表交给 WidgetListService：只有集合视图（ListView）能滚动，
-            // 显示几条由 Factory 按可用高度决定，这里只负责接线、空列表文案与点击模板。
-            // 必须用带 appWidgetId 的重载：两参版本是 API 31 才加的，minSdk 26 上会崩。
-            applyRowPadding(ctx, this, appWidgetId)
             val page = WidgetStateStore.page(ctx, appWidgetId)
-            val onWorkspaces = page == WidgetStateStore.PAGE_WORKSPACES
-            setViewVisibility(
-                R.id.widget_page_sessions,
-                if (onWorkspaces) View.GONE else View.VISIBLE,
-            )
-            setViewVisibility(
-                R.id.widget_page_workspaces,
-                if (onWorkspaces) View.VISIBLE else View.GONE,
-            )
-            // 活动汇总行：只在会话页且宿主提供 activeSessions 时显示。
-            if (state != null && hasActiveSource) {
-                setViewVisibility(R.id.widget_activity, View.VISIBLE)
-                setTextViewText(
-                    R.id.widget_activity,
-                    activityText(ctx, state),
-                )
-            } else {
-                setViewVisibility(R.id.widget_activity, View.GONE)
-            }
-            // 鲸鱼是唯一的工作区入口：点它打开工作区列表。
-            setOnClickPendingIntent(
-                R.id.widget_whale,
-                pageTap(ctx, appWidgetId, WidgetStateStore.PAGE_WORKSPACES),
-            )
-            setOnClickPendingIntent(
-                R.id.widget_ws_back,
-                pageTap(ctx, appWidgetId, WidgetStateStore.PAGE_SESSIONS),
-            )
-            setTextViewText(R.id.widget_fallback, fallbackText(ctx, state, summary))
-            if (onWorkspaces) {
-                val wsIntent = Intent(ctx, WorkspaceListService::class.java)
-                    .putExtra(WorkspaceListService.EXTRA_APPWIDGET_ID, appWidgetId)
-                setRemoteAdapter(appWidgetId, R.id.widget_ws_list, wsIntent)
-                setPendingIntentTemplate(R.id.widget_ws_list, pickWorkspaceTemplate(ctx, appWidgetId))
-                setEmptyView(R.id.widget_ws_list, R.id.widget_fallback)
-            } else {
-                setRemoteAdapter(
-                    appWidgetId,
-                    R.id.widget_list,
-                    Intent(ctx, WidgetListService::class.java),
-                )
-                setPendingIntentTemplate(R.id.widget_list, sessionTemplate(ctx))
-                setEmptyView(R.id.widget_list, R.id.widget_fallback)
-            }
+            val activityVisible = state != null && hasActiveSource
+            val activityText = if (state != null && hasActiveSource) activityText(ctx, state) else ""
 
-            // 左下角：待审批优先，其次正在跑的会话总数；右下角：DeepSeek 高峰/低峰。
-            // 审批是要人动手的事，比"在跑几个"更该被看见，所以它抢占这一格。
+            // 左下角：待审批优先，其次正在跑的会话总数。
             val approvals = summary.approvals
             val running = summary.running
-            if (approvals > 0) {
-                setViewVisibility(R.id.widget_running, View.VISIBLE)
-                setTextViewText(R.id.widget_running, "$approvals 个待审批")
-            } else if (running > 0) {
-                setViewVisibility(R.id.widget_running, View.VISIBLE)
-                setTextViewText(R.id.widget_running, "$running 个在跑")
-            } else {
-                setViewVisibility(R.id.widget_running, View.GONE)
+            val runningText = when {
+                approvals > 0 -> "$approvals 个待审批"
+                running > 0 -> "$running 个在跑"
+                else -> null
             }
+
             // 底部这一行是「一眼判断能不能用」的地方：只有「未连接」时用户分不清
             // 是没网、地址过期还是没解锁，所以地址与通道也写出来。
             val pricing = state?.pricingLabel?.trim().orEmpty()
@@ -306,11 +361,107 @@ class DshWidgetProvider : AppWidgetProvider() {
             val footer = listOf(channel.ifEmpty { host.substringBefore(':') }, status, pricing)
                 .filter { it.isNotEmpty() }
                 .joinToString(" · ")
-            if (footer.isEmpty()) {
-                setViewVisibility(R.id.widget_footer, View.GONE)
+
+            return WidgetViewSpec(
+                balanceVisible = showBalance,
+                balanceText = balanceText,
+                workspaceText = workspaceText,
+                page = page,
+                padIndex = rowPadIndex(ctx, appWidgetId),
+                activityVisible = activityVisible,
+                activityText = activityText,
+                fallbackText = fallbackText(ctx, state, summary),
+                runningText = runningText,
+                footerVisible = footer.isNotEmpty(),
+                footerText = footer,
+            )
+        }
+
+        private fun buildViews(
+            ctx: Context,
+            spec: WidgetViewSpec,
+            appWidgetId: Int,
+        ): RemoteViews = RemoteViews(ctx.packageName, R.layout.widget_dsh).apply {
+
+            // 注意要隐藏真正显示数字的那个 TextView；以前设的是已废弃的 balance_box，余额过期后还会留着旧数字。
+            if (spec.balanceVisible) {
+                setViewVisibility(R.id.widget_balance_value, View.VISIBLE)
+                setTextViewText(R.id.widget_balance_value, spec.balanceText)
             } else {
+                setViewVisibility(R.id.widget_balance_value, View.GONE)
+            }
+
+            // 工作区切换只保留鲸鱼这一个入口：鲸鱼旁边显示当前工作区名称，
+            // 点鲸鱼进工作区列表选择，列表页返回会话页。头部不再放一排小胶囊，
+            // 避免多个小热区互相抢点击，也避免「点胶囊直接切走工作区」的误触。
+            // 名称本身只展示、不绑定点击：切工作区必须经过鲸鱼 → 工作区列表。
+            setViewVisibility(R.id.widget_workspace, View.VISIBLE)
+            setTextViewText(R.id.widget_workspace, spec.workspaceText)
+            // ★ 不再给 widget_root 绑定任何点击：以前整卡点哪都打开 App，
+            //   误触远多于有意进入；现在只有点会话行/工作区行才进入 App。
+            setOnClickPendingIntent(R.id.widget_refresh, refreshTap(ctx, 60))
+
+            // 会话列表交给 WidgetListService：只有集合视图（ListView）能滚动，
+            // 显示几条由 Factory 按可用高度决定，这里只负责接线、空列表文案与点击模板。
+            // 必须用带 appWidgetId 的重载：两参版本是 API 31 才加的，minSdk 26 上会崩。
+            ROW_PAD_IDS.forEachIndexed { index, id ->
+                setViewVisibility(id, if (index == spec.padIndex) View.VISIBLE else View.GONE)
+            }
+            val onWorkspaces = spec.page == WidgetStateStore.PAGE_WORKSPACES
+            setViewVisibility(
+                R.id.widget_page_sessions,
+                if (onWorkspaces) View.GONE else View.VISIBLE,
+            )
+            setViewVisibility(
+                R.id.widget_page_workspaces,
+                if (onWorkspaces) View.VISIBLE else View.GONE,
+            )
+            // 活动汇总行：只在会话页且宿主提供 activeSessions 时显示。
+            if (spec.activityVisible) {
+                setViewVisibility(R.id.widget_activity, View.VISIBLE)
+                setTextViewText(R.id.widget_activity, spec.activityText)
+            } else {
+                setViewVisibility(R.id.widget_activity, View.GONE)
+            }
+            // 鲸鱼是唯一的工作区入口：点它打开工作区列表。
+            setOnClickPendingIntent(
+                R.id.widget_whale,
+                pageTap(ctx, appWidgetId, WidgetStateStore.PAGE_WORKSPACES),
+            )
+            setOnClickPendingIntent(
+                R.id.widget_ws_back,
+                pageTap(ctx, appWidgetId, WidgetStateStore.PAGE_SESSIONS),
+            )
+            setTextViewText(R.id.widget_fallback, spec.fallbackText)
+            if (onWorkspaces) {
+                val wsIntent = Intent(ctx, WorkspaceListService::class.java)
+                    .putExtra(WorkspaceListService.EXTRA_APPWIDGET_ID, appWidgetId)
+                setRemoteAdapter(appWidgetId, R.id.widget_ws_list, wsIntent)
+                setPendingIntentTemplate(R.id.widget_ws_list, pickWorkspaceTemplate(ctx, appWidgetId))
+                setEmptyView(R.id.widget_ws_list, R.id.widget_fallback)
+            } else {
+                setRemoteAdapter(
+                    appWidgetId,
+                    R.id.widget_list,
+                    Intent(ctx, WidgetListService::class.java),
+                )
+                setPendingIntentTemplate(R.id.widget_list, sessionTemplate(ctx))
+                setEmptyView(R.id.widget_list, R.id.widget_fallback)
+            }
+
+            // 左下角：待审批优先，其次正在跑的会话总数；右下角：DeepSeek 高峰/低峰。
+            // 审批是要人动手的事，比"在跑几个"更该被看见，所以它抢占这一格。
+            if (spec.runningText != null) {
+                setViewVisibility(R.id.widget_running, View.VISIBLE)
+                setTextViewText(R.id.widget_running, spec.runningText)
+            } else {
+                setViewVisibility(R.id.widget_running, View.GONE)
+            }
+            if (spec.footerVisible) {
                 setViewVisibility(R.id.widget_footer, View.VISIBLE)
-                setTextViewText(R.id.widget_footer, footer)
+                setTextViewText(R.id.widget_footer, spec.footerText)
+            } else {
+                setViewVisibility(R.id.widget_footer, View.GONE)
             }
         }
 
@@ -386,11 +537,13 @@ class DshWidgetProvider : AppWidgetProvider() {
          * 所以布局里预置了 0/8/16/24/32/40dp 六档垫片，这里只挑一档显示，其余隐藏。
          * 效果：卡片底边永远落在整行边界上，不会露出半截行。
          */
-        private fun applyRowPadding(ctx: Context, views: RemoteViews, appWidgetId: Int) {
-            val padIds = intArrayOf(
-                R.id.widget_row_pad0, R.id.widget_row_pad1, R.id.widget_row_pad2,
-                R.id.widget_row_pad3, R.id.widget_row_pad4, R.id.widget_row_pad5,
-            )
+        private val ROW_PAD_IDS = intArrayOf(
+            R.id.widget_row_pad0, R.id.widget_row_pad1, R.id.widget_row_pad2,
+            R.id.widget_row_pad3, R.id.widget_row_pad4, R.id.widget_row_pad5,
+        )
+
+        /** 返回应显示的垫片档位（0..5）。 */
+        private fun rowPadIndex(ctx: Context, appWidgetId: Int): Int {
             val density = ctx.resources.displayMetrics.density.toDouble()
             val options = runCatching {
                 AppWidgetManager.getInstance(ctx).getAppWidgetOptions(appWidgetId)
@@ -401,10 +554,7 @@ class DshWidgetProvider : AppWidgetProvider() {
             val availableDp = (if (heightDp > 0.0) heightDp else 140.0) - HEADER_AND_FOOTER_DP
             val rows = (availableDp / ROW_HEIGHT_DP).toInt().coerceAtLeast(1)
             val remainderDp = (availableDp - rows * ROW_HEIGHT_DP).coerceIn(0.0, 40.0)
-            val padIndex = (remainderDp / 8.0).toInt().coerceIn(0, padIds.size - 1)
-            padIds.forEachIndexed { index, id ->
-                views.setViewVisibility(id, if (index == padIndex) View.VISIBLE else View.GONE)
-            }
+            return (remainderDp / 8.0).toInt().coerceIn(0, ROW_PAD_IDS.size - 1)
         }
 
         /** 与 `widget_dsh_row.xml` 的根高度保持一致。 */

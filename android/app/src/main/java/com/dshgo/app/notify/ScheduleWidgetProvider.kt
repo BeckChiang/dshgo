@@ -12,6 +12,7 @@ import com.dshgo.app.MainActivity
 import com.dshgo.app.R
 import com.dshgo.app.data.WidgetState
 import com.dshgo.app.data.WidgetStateStore
+import java.time.ZonedDateTime
 
 /**
  * 定时任务小组件（3×2）。
@@ -25,31 +26,94 @@ import com.dshgo.app.data.WidgetStateStore
 class ScheduleWidgetProvider : AppWidgetProvider() {
 
     override fun onUpdate(ctx: Context, manager: AppWidgetManager, ids: IntArray) {
-        val state = WidgetStateStore.load(ctx)
-        ids.forEach { manager.updateAppWidget(it, buildViews(ctx, state, it)) }
-        manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_schedule_list)
+        // 系统要求重绘（刚放到桌面/重启/改尺寸）时强制推一次。
+        push(ctx, force = true)
         // 卡片被放到桌面或系统刷新时顺手拉一次，别让新卡片停在「还没连上」。
         WidgetRefresher.refresh(ctx)
     }
 
+    override fun onDeleted(ctx: Context, appWidgetIds: IntArray) {
+        synchronized(pushLock) {
+            appWidgetIds.forEach {
+                staticKeys.remove(it)
+                listKeys.remove(it)
+            }
+        }
+    }
+
     companion object {
 
-        /** 把缓存里的定时任务推给桌面上所有实例。 */
+        /** 把缓存里的定时任务推给桌面上所有实例；内容没变时不打扰桌面（尤其离线时）。 */
         fun update(ctx: Context) {
+            push(ctx, force = false)
+        }
+
+        private val staticKeys = HashMap<Int, String>()
+        private val listKeys = HashMap<Int, ListSig>()
+        private val pushLock = Any()
+
+        /**
+         * 把缓存推给桌面所有实例，但只在真正有变化时碰它们：
+         * - 头部计数与空态文案没变 → 不调 updateAppWidget；
+         * - 列表结构（任务数、标题、状态、所属工作区/会话）没变 → 不调 notifyAppWidgetViewDataChanged。
+         *   该调用会清掉桌面端的行缓存并重新向本进程要数据，期间列表显示系统默认的「正在加载」占位；
+         *   离线时数据本来就不会变，再周期性通知只会让桌面一直闪回加载态。
+         * - 行里的相对时间（「N 分钟后」）每分钟都在变：只有在线（最近一次拉取成功）时才推动重建；
+         *   离线时保留桌面已渲染的缓存行，不为了一个时间文案去重建整张列表。
+         */
+        private fun push(ctx: Context, force: Boolean) {
             runCatching {
                 val manager = AppWidgetManager.getInstance(ctx) ?: return
                 val ids = manager.getAppWidgetIds(ComponentName(ctx, ScheduleWidgetProvider::class.java))
                 if (ids.isEmpty()) return
                 val state = WidgetStateStore.load(ctx)
-                ids.forEach { manager.updateAppWidget(it, buildViews(ctx, state, it)) }
-                manager.notifyAppWidgetViewDataChanged(ids, R.id.widget_schedule_list)
+                // 头部数量：只数没结束的，暂停的也算「还在」，因为它随时能恢复。
+                val live = state?.schedules?.count { it.status != "ended" } ?: 0
+                val staticKey = "${viewsCount(ctx, live)}\u001f${emptyText(state)}"
+                val sig = scheduleSignature(ctx, ZonedDateTime.now())
+                val healthy = WidgetRefresher.lastOutcome == WidgetRefresher.Outcome.Ok
+                val changed = ArrayList<Int>()
+                synchronized(pushLock) {
+                    for (id in ids) {
+                        if (force || staticKeys[id] != staticKey) {
+                            staticKeys[id] = staticKey
+                            manager.updateAppWidget(id, buildViews(ctx, state, id))
+                        }
+                        val prev = listKeys[id]
+                        if (shouldNotifyList(prev, sig, healthy, force)) {
+                            listKeys[id] = sig
+                            changed.add(id)
+                        }
+                    }
+                }
+                if (changed.isNotEmpty()) {
+                    manager.notifyAppWidgetViewDataChanged(changed.toIntArray(), R.id.widget_schedule_list)
+                }
             }
+        }
+
+        /**
+         * 列表内容的签名。结构部分只放不随时间自行变化的内容；右侧时间文案对未暂停/未结束的任务
+         * 是随当前时间变化的（「N 分钟后」/「已过期」/「明天 …」），单独放进 labels。
+         */
+        private fun scheduleSignature(ctx: Context, now: ZonedDateTime): ListSig {
+            val items = ScheduleFactory.loadItems(ctx)
+            val struct = StringBuilder()
+            val labels = StringBuilder()
+            items.forEachIndexed { index, item ->
+                struct.append(index).append('|')
+                    .append(item.id).append('|')
+                    .append(item.title.ifBlank { "未命名任务" }).append('|')
+                    .append(item.status).append('|')
+                    .append(ScheduleFactory.metaText(item)).append('\n')
+                labels.append(ScheduleFactory.whenText(item, now)).append('\n')
+            }
+            return ListSig(struct.toString(), labels.toString())
         }
 
         private fun buildViews(ctx: Context, state: WidgetState?, appWidgetId: Int): RemoteViews {
             val views = RemoteViews(ctx.packageName, R.layout.widget_schedule)
 
-            // 头部数量：只数没结束的，暂停的也算「还在」，因为它随时能恢复。
             val live = state?.schedules?.count { it.status != "ended" } ?: 0
             val count = viewsCount(ctx, live)
             if (count == null) {

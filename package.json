@@ -63,7 +63,7 @@
     }
   },
   "dshgo": {
-    "appVersion": "4.5.10-beck",
+    "appVersion": "4.5.11-beck",
     "appApk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
     "appApkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk"
   }
