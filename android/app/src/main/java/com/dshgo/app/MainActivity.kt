@@ -113,6 +113,9 @@ import com.dshgo.app.ui.SetupScreen
 import com.dshgo.app.data.EventLog
 import com.dshgo.app.ui.StripHeight
 import com.dshgo.app.ui.theme.DshTheme
+import com.dshgo.app.ui.GlacierAdaptiveRoot
+import com.dshgo.app.ui.theme.GlacierBackground
+import com.dshgo.app.ui.theme.GlacierStatusStrip
 
 /**
  * 单 Activity，**没有首页**。
@@ -388,6 +391,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
         setContent {
             DshTheme {
+                GlacierAdaptiveRoot {
                 Shell(
                     state = ui,
                     webView = webView,
@@ -464,6 +468,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         ui = ui.copy(crashReport = null)
                     },
                 )
+                }
             }
         }
 
@@ -2701,7 +2706,7 @@ private fun Shell(
     val stripTotal = StripHeight + statusBarTop
     val showStrip = state.screen == Screen.Dsh
 
-    Box(Modifier.fillMaxSize()) {
+    GlacierBackground(Modifier.fillMaxSize()) {
         // DSH 界面（常驻）。顶部让出原生状态条的高度。
         AndroidView(
             // ★ 挂**宿主容器**而不是 webView 字段本身。
@@ -2786,7 +2791,7 @@ private fun Shell(
         }
 
         if (showStrip) {
-            DshStatusStrip(
+            GlacierStatusStrip(
                 host = hostOf(state.entryUrl),
                 channel = channelOf(state.entryUrl),
                 // ★ 绿点表示「这个页面连接是通的」，不是「事件流订阅成功」。

@@ -26,8 +26,8 @@ android {
         applicationId = "com.beck.dshgo"
         minSdk = 26
         targetSdk = 35
-    versionCode = 123
-    versionName = "4.5.12-beck"
+    versionCode = 124
+    versionName = "4.6.0-beck"
     }
 
     signingConfigs {
@@ -101,6 +101,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.core:core-ktx:1.13.1")
+    // 折叠屏 / 悬停半折叠检测（WindowManager 的 FoldingFeature）
+    implementation("androidx.window:window:1.3.0")
 
     // 事件流走 WebSocket（Android 平台没有 java.net.http.WebSocket）
     implementation("com.squareup.okhttp3:okhttp:4.12.0")

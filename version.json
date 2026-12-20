@@ -1,6 +1,6 @@
 {
-  "version": "4.5.12-beck",
+  "version": "4.6.0-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "图标焕新：沿用原来的三块 F 轮廓，换成深空蓝渐变底 + 银白/青蓝渐变立体字标，新增新版渐变品牌徽标；同步所有密度启动图标、自适应背景/前景与主题单色图标"
+  "notes": "4.6 冰川珠贝实验版：极光珠光启动图标与品牌徽标；连接首页浅/深双主题、珠母玻璃卡片与渐变控件；展开态双栏设备/通道布局；设置抽屉、引导页、锁屏与状态胶囊同步换肤（5.0 待验收确认）"
 }

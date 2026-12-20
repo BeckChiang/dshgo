@@ -110,6 +110,21 @@ import com.dshgo.app.Prefs
 import com.dshgo.app.data.UpdateCheck
 import com.dshgo.app.R
 import com.dshgo.app.ui.theme.DshColor
+import com.dshgo.app.ui.theme.GlacierBackground
+import com.dshgo.app.ui.theme.GlacierCard
+import com.dshgo.app.ui.theme.GlacierPrimaryButton
+import com.dshgo.app.ui.theme.GlacierSecondaryButton
+import com.dshgo.app.ui.theme.GlacierIconButton
+import com.dshgo.app.ui.theme.GlacierTextField
+import com.dshgo.app.ui.theme.GlacierSwitch
+import com.dshgo.app.ui.theme.GlacierSlider
+import com.dshgo.app.ui.theme.GlacierTag
+import com.dshgo.app.ui.theme.GlacierStatusStrip
+import com.dshgo.app.ui.theme.GlacierTheme
+import com.dshgo.app.ui.theme.glacierGlass
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.draw.shadow
 import kotlin.math.roundToInt
 
 
@@ -209,9 +224,10 @@ fun SetupScreen(
         }
     }
 
+    GlacierBackground(modifier) {
     Scaffold(
-        modifier = modifier,
-        containerColor = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize(),
+        containerColor = Color.Transparent,
     ) { padding ->
         Column(
             modifier = Modifier
@@ -220,62 +236,60 @@ fun SetupScreen(
                 .systemBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 22.dp, vertical = 28.dp),
+                .padding(horizontal = 22.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             if (onCancel != null) {
-                IconButton(
+                GlacierIconButton(
+                    painter = painterResource(FnhIcons.Back),
+                    contentDescription = "返回",
                     onClick = onCancel,
                     modifier = Modifier.align(Alignment.Start),
-                ) {
-                    Icon(painterResource(FnhIcons.Back), contentDescription = "返回")
-                }
-                Spacer(Modifier.height(6.dp))
+                    size = 38.dp,
+                    iconSize = 18.dp,
+                )
+                Spacer(Modifier.height(2.dp))
             } else {
-                Spacer(Modifier.height(18.dp))
+                Spacer(Modifier.height(12.dp))
             }
-            BrandMark()
-            Spacer(Modifier.height(16.dp))
+            BrandMark(size = 78)
+            Spacer(Modifier.height(12.dp))
             Text(
                 "Fnh Go",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.titleLarge.copy(fontSize = 26.sp, fontWeight = FontWeight.Bold),
+                color = GlacierTheme.colors.text,
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(6.dp))
             Text(
-                "DeepSeek Harness · 远程终端",
+                "直连你自己的电脑，随时随地继续会话",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = GlacierTheme.colors.textDim,
             )
 
-            Spacer(Modifier.height(30.dp))
+            Spacer(Modifier.height(24.dp))
 
-            Surface(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 520.dp),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = androidx.compose.foundation.BorderStroke(
-                    1.dp, MaterialTheme.colorScheme.outline,
-                ),
+                    .widthIn(max = 520.dp)
+                    .glacierGlass(shape = RoundedCornerShape(24.dp), strong = true),
             ) {
                 Column(Modifier.padding(20.dp)) {
                     Text(
                         "连接你的电脑",
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = GlacierTheme.colors.text,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "在电脑上打开 DSH 的「设置 → 局域网访问」，把地址填进来，或扫那一页的二维码。",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = GlacierTheme.colors.textDim,
                     )
 
                     Spacer(Modifier.height(18.dp))
 
-                    OutlinedTextField(
+                    GlacierTextField(
                         value = text,
                         onValueChange = {
                             text = it
@@ -283,9 +297,16 @@ fun SetupScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        label = { Text("局域网地址") },
-                        placeholder = { Text("http://192.168.1.100:3081") },
-                        shape = RoundedCornerShape(14.dp),
+                        label = "局域网地址",
+                        placeholder = "http://192.168.1.100:3081",
+                        leadingIcon = {
+                            Icon(
+                                painterResource(FnhIcons.Device),
+                                contentDescription = null,
+                                tint = GlacierTheme.colors.textFaint,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,
                             imeAction = ImeAction.Next,
@@ -312,7 +333,7 @@ fun SetupScreen(
 
                     // 第二条地址专供外网：Tailscale 给的是 100.x.x.x，和在家的局域网 IP 是两套。
                     // 两个都填上，出门/回家不用回来改设置。
-                    OutlinedTextField(
+                    GlacierTextField(
                         value = tailText,
                         onValueChange = {
                             tailText = it
@@ -322,9 +343,26 @@ fun SetupScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        label = { Text("Tailscale 地址（可选）") },
-                        placeholder = { Text("http://100.x.x.x:3081") },
-                        shape = RoundedCornerShape(14.dp),
+                        label = "Tailscale 地址（可选）",
+                        placeholder = "http://100.x.x.x:3081",
+                        leadingIcon = {
+                            Icon(
+                                painterResource(FnhIcons.Wifi),
+                                contentDescription = null,
+                                tint = GlacierTheme.colors.textFaint,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        },
+                        trailingIcon = if (tailOk) {
+                            {
+                                Icon(
+                                    painterResource(FnhIcons.Check),
+                                    contentDescription = "已验证",
+                                    tint = GlacierTheme.colors.online,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        } else null,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Uri,
                             imeAction = ImeAction.Go,
@@ -346,14 +384,32 @@ fun SetupScreen(
                     Spacer(Modifier.height(12.dp))
 
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .glacierGlass(shape = RoundedCornerShape(16.dp), withShadow = false)
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(softAccent(0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painterResource(FnhIcons.Swap),
+                                contentDescription = null,
+                                tint = GlacierTheme.colors.accentSolid,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(9.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "自动选路",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.sp),
+                                color = GlacierTheme.colors.text,
                             )
                             Text(
                                 // ★ 以前写的是「Wi-Fi 走局域网」，等于说别的 Wi-Fi 也走局域网。
@@ -361,10 +417,12 @@ fun SetupScreen(
                                 if (tailText.isBlank()) "填了可用的外网地址才会自动切换"
                                 else "只有同一个 Wi-Fi 走局域网，其它都走外网",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = GlacierTheme.colors.textDim,
+                                lineHeight = 15.sp,
                             )
                         }
-                        Switch(
+                        Spacer(Modifier.width(8.dp))
+                        GlacierSwitch(
                             checked = autoRoute,
                             enabled = !tailChecking,
                             onCheckedChange = { want ->
@@ -403,19 +461,21 @@ fun SetupScreen(
                         TsTunnel.statusText(context) + " · " + TsTunnel.loginStateText(context)
                     }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "Tailscale",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = GlacierTheme.colors.text,
                             )
                             Text(
                                 tsState,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = GlacierTheme.colors.textDim,
                             )
                         }
                         TextButton(onClick = {
@@ -425,7 +485,7 @@ fun SetupScreen(
                                 )
                             }
                         }) {
-                            Text("管理", style = MaterialTheme.typography.labelLarge)
+                            Text("管理", style = MaterialTheme.typography.labelLarge, color = GlacierTheme.colors.accentSolid)
                         }
                     }
 
@@ -434,7 +494,7 @@ fun SetupScreen(
                         "只有和电脑连同一个 Wi-Fi 才走局域网地址；换到别的 Wi-Fi 或移动网络" +
                             "都走外网地址（100.x.x.x）。",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = GlacierTheme.colors.textDim,
                     )
 
                     if (tailMsg.isNotBlank()) {
@@ -450,15 +510,12 @@ fun SetupScreen(
 
                     // 扫码填地址：比手敲 IP 快，也比「先在电脑上复制再粘贴」少一步 ——
                     // 电脑上「设置 → 局域网访问」那一页就摆着二维码。
-                    FilledTonalButton(
+                    GlacierSecondaryButton(
+                        text = "扫描二维码",
                         onClick = onScan,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp),
-                        shape = RoundedCornerShape(14.dp),
-                    ) {
-                        Text("扫描二维码", style = MaterialTheme.typography.labelLarge)
-                    }
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = painterResource(FnhIcons.Qr),
+                    )
 
                     if (error != null) {
                         Spacer(Modifier.height(14.dp))
@@ -467,9 +524,10 @@ fun SetupScreen(
 
                     Spacer(Modifier.height(18.dp))
 
-                    Button(
+                    GlacierPrimaryButton(
+                        text = "连接",
                         onClick = {
-                            if (tailChecking) return@Button
+                            if (connecting || tailChecking) return@GlacierPrimaryButton
                             verifyTail { ok ->
                                 val lan = text.trim()
                                 // 外网验过且允许自动选路才可能选到外网；否则老老实实用局域网那条
@@ -485,25 +543,11 @@ fun SetupScreen(
                                 }
                             }
                         },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         enabled = !connecting && !tailChecking,
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    ) {
-                        if (connecting) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                            Spacer(Modifier.size(10.dp))
-                        }
-                        Text("连接", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    }
+                        loading = connecting,
+                        icon = painterResource(FnhIcons.Swap),
+                    )
                 }
             }
 
@@ -516,6 +560,7 @@ fun SetupScreen(
             )
         }
     }
+    }
 }
 
 @Composable
@@ -524,8 +569,8 @@ private fun ErrorNote(message: String) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(DshColor.DangerSoft)
-            .border(1.dp, DshColor.Danger.copy(alpha = 0.3f), RoundedCornerShape(12.dp))
+            .background(DshColor.Danger.copy(alpha = 0.12f))
+            .border(1.dp, DshColor.Danger.copy(alpha = 0.32f), RoundedCornerShape(12.dp))
             .padding(12.dp),
         verticalAlignment = Alignment.Top,
     ) {
@@ -550,7 +595,7 @@ private fun BrandMark(size: Int = 62) {
     // 整枚徽标（底 + 圆角 + 渐变）都在 ic_brand_f 矢量里，这里不再套外框；
     // tint 用 Color.Unspecified —— 不能让主题色把渐变盖成单色块。
     Icon(
-        painter = painterResource(R.drawable.ic_brand_f),
+        painter = painterResource(R.drawable.ic_brand_glacier),
         contentDescription = null,
         tint = androidx.compose.ui.graphics.Color.Unspecified,
         modifier = Modifier.size(size.dp),
@@ -577,16 +622,29 @@ private fun Color8(v: Int) = androidx.compose.ui.graphics.Color(0xFF000000.toInt
  */
 @Composable
 internal fun SettingsGroupTitle(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelMedium.copy(
-            fontSize = 11.sp,
-            letterSpacing = 0.8.sp,
-        ),
-        color = DshColor.Accent,
-        fontWeight = FontWeight.SemiBold,
+    val gc = GlacierTheme.colors
+    Row(
         modifier = Modifier.padding(start = 2.dp, bottom = 4.dp),
-    )
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(11.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Brush.verticalGradient(listOf(gc.accentStart, gc.accentEnd))),
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+            ),
+            color = gc.accentSolid,
+        )
+    }
 }
 
 /**
@@ -608,7 +666,7 @@ private fun WidgetDeviceSection() {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF).copy(alpha = 0.5f),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
             Text(
@@ -755,12 +813,25 @@ fun SettingsSheet(
     onChangeUrl: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val gc = GlacierTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
+        containerColor = if (gc.dark) Color(0xFF0F2542) else Color(0xFFF5FAFF),
+        scrimColor = gc.backScrim,
+        dragHandle = {
+            Box(
+                Modifier
+                    .padding(top = 10.dp, bottom = 2.dp)
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(gc.textFaint.copy(alpha = 0.55f)),
+            )
+        },
     ) {
         Column(
             Modifier
@@ -770,11 +841,20 @@ fun SettingsSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(start = 22.dp, end = 22.dp, bottom = 30.dp),
         ) {
-            Text(
-                "设置",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    "设置",
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 25.sp),
+                    color = gc.text,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    "Fnh Go · 冰川珠贝",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = gc.textDim,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
+            }
             Spacer(Modifier.height(20.dp))
 
             SettingsGroupTitle("连接")
@@ -791,7 +871,7 @@ fun SettingsSheet(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 13.dp, end = 4.dp),
@@ -904,7 +984,7 @@ fun SettingsSheet(
                     }
                 }
             }
-            Slider(
+            GlacierSlider(
                 value = scale,
                 onValueChange = onScale,
                 valueRange = Prefs.SCALE_MIN..Prefs.SCALE_MAX,
@@ -937,7 +1017,7 @@ fun SettingsSheet(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
             ) {
                 Row(
                     Modifier
@@ -958,7 +1038,7 @@ fun SettingsSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(checked = awake, onCheckedChange = { onToggleAwake() })
+                    GlacierSwitch(checked = awake, onCheckedChange = { onToggleAwake() })
                 }
             }
 
@@ -972,7 +1052,7 @@ fun SettingsSheet(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
             ) {
                 // 必须自己套一层 Column：Surface 的内容按 Box 排布，直接放多个
                 // 子节点会**互相重叠**（诊断文字压在标题上，实测踩过）。
@@ -994,7 +1074,7 @@ fun SettingsSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    Switch(checked = notifyEnabled, onCheckedChange = { onToggleNotify() })
+                    GlacierSwitch(checked = notifyEnabled, onCheckedChange = { onToggleNotify() })
                 }
 
                 // 开着却收不到，是最让人困惑的状态：给一条能自己验证的路，
@@ -1112,7 +1192,7 @@ fun SettingsSheet(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Text(
@@ -1180,7 +1260,7 @@ fun SettingsSheet(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1412,7 +1492,7 @@ private fun SegmentedControl(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
     ) {
         Column(
             modifier = Modifier.padding(4.dp),
@@ -1425,14 +1505,14 @@ private fun SegmentedControl(
                 ) {
                     row.forEach { (value, label) ->
                         val active = value == selected
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(
-                                    if (active) MaterialTheme.colorScheme.primary
-                                    else androidx.compose.ui.graphics.Color.Transparent,
-                                )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(9.dp))
+                .background(
+                    if (active) Brush.horizontalGradient(listOf(GlacierTheme.colors.accentStart, GlacierTheme.colors.accentEnd))
+                    else androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Transparent),
+                )
                                 .clickable { onSelect(value) }
                                 .padding(vertical = 10.dp, horizontal = 6.dp),
                             contentAlignment = Alignment.Center,
@@ -1506,7 +1586,7 @@ fun CrashDialog(report: String, onDismiss: () -> Unit) {
                         .fillMaxWidth()
                         .height(260.dp),
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
                 ) {
                     Box(
                         Modifier
@@ -1545,25 +1625,26 @@ fun CrashDialog(report: String, onDismiss: () -> Unit) {
 
 @Composable
 fun ConnectingScreen(host: String, modifier: Modifier = Modifier) {
+    GlacierBackground(modifier.fillMaxSize()) {
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            ,
         contentAlignment = Alignment.Center,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            BrandMark(size = 56)
-            Spacer(Modifier.height(14.dp))
+            BrandMark(size = 72)
+            Spacer(Modifier.height(18.dp))
             CircularProgressIndicator(
                 modifier = Modifier.size(28.dp),
                 strokeWidth = 2.5.dp,
-                color = MaterialTheme.colorScheme.primary,
+                color = GlacierTheme.colors.accentSolid,
             )
             Spacer(Modifier.height(18.dp))
             Text(
                 "正在连接",
                 style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
+                color = GlacierTheme.colors.text,
             )
             if (host.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
@@ -1571,10 +1652,11 @@ fun ConnectingScreen(host: String, modifier: Modifier = Modifier) {
                     host,
                     fontFamily = FontFamily.Monospace,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = GlacierTheme.colors.textDim,
                 )
             }
         }
+    }
     }
 }
 
@@ -1590,10 +1672,7 @@ fun DshLoadingOverlay(
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background,
-    ) {
+    GlacierBackground(modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1639,7 +1718,7 @@ fun DshLoadingOverlay(
                 Text(
                     error,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = GlacierTheme.colors.textDim,
                     textAlign = TextAlign.Center,
                 )
                 Spacer(Modifier.height(14.dp))
@@ -1682,144 +1761,19 @@ fun DshStatusStrip(
     onVoice: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 2.dp,
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .height(StripHeight)
-                // end 收到 0：设置是这一行的最后一个按钮，外面再留 4dp 就会显得「没靠到边」。
-                // IconButton 自己有 12dp 内部留白，视觉上仍然不贴边。
-                .padding(start = 16.dp, end = 0.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // 回首页（连接列表）。放在最左 —— 它管的是「现在连着哪个」，
-            // 比通知 / 麦克风这些更靠外一层。
-            IconButton(onClick = onHome, modifier = Modifier.size(38.dp)) {
-                Icon(
-                    painterResource(FnhIcons.Back),
-                    contentDescription = "返回连接列表",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(19.dp),
-                )
-            }
-
-            // ★ 绿点 + 地址 + 通道标签按内容宽度排在左边（不占权重），
-            //   然后靠后面那个 Spacer(weight) 把按钮顶到最右。
-            //   以前是「Text 自己 weight(1f, fill=false) + 后面再来一个 Spacer(weight(1f))」——
-            //   两个权重平分剩余空间，地址只占一半、另一半留白，按钮就停在屏幕中间偏右。
-            //   注意别反过来给这一整块加权：那样通道标签会被推到按钮旁边，离开地址。
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                // 绿 = 事件流通着；灰 = 断了（断了就收不到完成通知）
-                Box(
-                    Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (live) DshColor.Running else DshColor.TextFaintLight),
-                )
-                Spacer(Modifier.width(9.dp))
-                Text(
-                    host.ifEmpty { "DSH" },
-                    // 不给权重：地址按内容宽度占位，太长的用 ellipsis 截断，
-                    // 免得把通道标签和按钮挤走。
-                    modifier = Modifier.widthIn(max = 168.dp),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 12.5.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (channel.isNotEmpty()) {
-                    Spacer(Modifier.width(6.dp))
-                    // 通道标签：Wi-Fi ↔ 蜂窝切换后地址会换，这里跟着变，
-                    // 不用再点进设置猜「现在走的是哪条」。
-                    Surface(
-                        shape = RoundedCornerShape(5.dp),
-                        color = if (channel == "Tailscale") softAccent(0.18f)
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                    ) {
-                        Text(
-                            channel,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            color = if (channel == "Tailscale") DshColor.Accent
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
-                        )
-                    }
-                }
-            }
-
-            // 剩余空间全部吃掉 —— 这是把铃铛/话筒/刷新/设置顶到最右的那一下。
-            Spacer(Modifier.weight(1f))
-
-            // 铃铛 + 未读角标
-            Box {
-                IconButton(onClick = onNotice) {
-                    Icon(
-                        painterResource(FnhIcons.Bell),
-                        contentDescription = "通知",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(21.dp),
-                    )
-                }
-                if (unseen > 0) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 4.dp, end = 2.dp)
-                            .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
-                            .clip(CircleShape)
-                            .background(DshColor.Danger)
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            if (unseen > 99) "99+" else unseen.toString(),
-                            fontSize = 9.5.sp,
-                            lineHeight = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = androidx.compose.ui.graphics.Color.White,
-                        )
-                    }
-                }
-            }
-
-            // 语音输入：手机上打字是最大的摩擦，而 prompt 恰恰适合用说的
-            IconButton(onClick = onVoice) {
-                Icon(
-                    painterResource(FnhIcons.Mic),
-                    contentDescription = "语音输入",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(21.dp),
-                )
-            }
-            IconButton(onClick = onReload) {
-                Icon(
-                    painterResource(FnhIcons.Refresh),
-                    contentDescription = "重新加载",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(21.dp),
-                )
-            }
-            IconButton(onClick = onSettings) {
-                Icon(
-                    painterResource(FnhIcons.Settings),
-                    contentDescription = "设置",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(21.dp),
-                )
-            }
-        }
-    }
+    GlacierStatusStrip(
+        host = host,
+        channel = channel,
+        live = live,
+        unseen = unseen,
+        onNotice = onNotice,
+        onReload = onReload,
+        onSettings = onSettings,
+        onHome = onHome,
+        onVoice = onVoice,
+        modifier = modifier,
+    )
 }
-
 /**
  * 主文档加载失败时的界面。
  *
@@ -1890,7 +1844,7 @@ fun PageErrorOverlay(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant,
+                color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
             ) {
                 Column(Modifier.padding(16.dp)) {
                     Text(
@@ -2019,33 +1973,67 @@ fun LockScreen(
 ) {
     var input by remember { mutableStateOf("") }
 
-    Surface(modifier = modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    val gc = GlacierTheme.colors
+    GlacierBackground(modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 28.dp),
+                .systemBarsPadding()
+                .padding(horizontal = 28.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            Icon(
-                painter = painterResource(FnhIcons.Lock),
-                contentDescription = null,
-                modifier = Modifier.size(30.dp),
-                tint = DshColor.Accent,
-            )
-            Spacer(Modifier.height(16.dp))
+            // 珠母光环 + 渐变锁徽章
+            Box(
+                modifier = Modifier
+                    .size(118.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = if (gc.dark) 0.06f else 0.38f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier
+                        .size(104.dp)
+                        .clip(CircleShape)
+                        .border(1.dp, gc.glassBorderHi.copy(alpha = 0.8f), CircleShape),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(82.dp)
+                        .shadow(12.dp, CircleShape, ambientColor = gc.accentStart, spotColor = gc.accentEnd)
+                        .clip(CircleShape)
+                        .background(Brush.linearGradient(listOf(gc.accentStart, gc.accentEnd))),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(FnhIcons.Lock),
+                        contentDescription = null,
+                        modifier = Modifier.size(38.dp),
+                        tint = gc.onAccent,
+                    )
+                }
+            }
+            Spacer(Modifier.height(22.dp))
             Text(
                 "需要解锁",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.titleLarge.copy(fontSize = 24.sp, fontWeight = FontWeight.Bold),
+                color = gc.text,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                host,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = gc.textDim,
             )
             Spacer(Modifier.height(8.dp))
             Text(
-                "$host 暴露在网络上，已开启访问验证。",
+                "$host 暴露在网络上，已开启访问验证。\n验证身份后，继续上次的会话。",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = gc.textDim,
                 textAlign = TextAlign.Center,
+                lineHeight = 19.sp,
             )
 
             Spacer(Modifier.height(26.dp))
@@ -2060,17 +2048,20 @@ fun LockScreen(
                 )
             } else if (stage == "prompt") {
                 // 生物识别由系统弹窗承载，这里只放一个重新拉起的入口
-                Button(
+                GlacierPrimaryButton(
+                    text = "用指纹或面部解锁",
                     onClick = onRetryBiometric,
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("用指纹或面部解锁", style = MaterialTheme.typography.labelLarge)
-                }
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = onUsePassword) {
-                    Text("改用访问密码", style = MaterialTheme.typography.labelMedium)
-                }
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                    icon = painterResource(FnhIcons.Lock),
+                )
+                Spacer(Modifier.height(10.dp))
+                GlacierSecondaryButton(
+                    text = "改用访问密码",
+                    onClick = onUsePassword,
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                    icon = painterResource(FnhIcons.Key),
+                    height = 46.dp,
+                )
             } else {
                 // ★ 把「为什么这次要输密码」说清楚。
                 //
@@ -2080,8 +2071,8 @@ fun LockScreen(
                 if (deviceMethod != "无" && !hasStoredPassword) {
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        color = softAccent(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = softAccent(0.14f),
                     ) {
                         Text(
                             "这台设备支持$deviceMethod。先输一次密码，之后就能直接用$deviceMethod 解锁，不用再输。",
@@ -2093,11 +2084,19 @@ fun LockScreen(
                     Spacer(Modifier.height(12.dp))
                 }
 
-                OutlinedTextField(
+                GlacierTextField(
                     value = input,
                     onValueChange = { input = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("访问密码") },
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                    label = "访问密码",
+                    leadingIcon = {
+                        Icon(
+                            painterResource(FnhIcons.Key),
+                            contentDescription = null,
+                            tint = gc.textFaint,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
@@ -2107,22 +2106,22 @@ fun LockScreen(
                     keyboardActions = KeyboardActions(onGo = {
                         if (input.isNotBlank()) onUnlock(input)
                     }),
-                    shape = RoundedCornerShape(14.dp),
                 )
                 Spacer(Modifier.height(14.dp))
-                Button(
+                GlacierPrimaryButton(
+                    text = "解锁",
                     onClick = { if (input.isNotBlank()) onUnlock(input) },
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                ) {
-                    Text("解锁", style = MaterialTheme.typography.labelLarge)
-                }
-                Spacer(Modifier.height(6.dp))
+                    modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                    enabled = input.isNotBlank(),
+                    icon = painterResource(FnhIcons.Lock),
+                )
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    "这个密码是在电脑上的 DSH「设置 → 局域网访问」里设的。",
+                    "访问密码始终是根凭据，生物识别只是本机的一道门。\n这个密码是在电脑上的 DSH「设置 → 局域网访问」里设的。",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = gc.textDim,
                     textAlign = TextAlign.Center,
+                    lineHeight = 17.sp,
                 )
             }
 
@@ -2138,7 +2137,7 @@ fun LockScreen(
 
             Spacer(Modifier.height(20.dp))
             TextButton(onClick = onOpenSettings) {
-                Text("设置", style = MaterialTheme.typography.labelMedium)
+                Text("设置", style = MaterialTheme.typography.labelMedium, color = gc.accentSolid)
             }
         }
     }
@@ -2200,7 +2199,7 @@ private fun rememberTopInset(): androidx.compose.ui.unit.Dp {
  * 未必都存过密码。所以不显示，而不是放一个永远空着的「0 个会话」。
  */
 @Composable
-fun ConnectionsScreen(
+private fun ConnectionsScreenLegacy(
     connections: List<Connection>,
     statuses: Map<String, ConnectionProbe.Status>,
     activeId: String?,
@@ -2244,7 +2243,7 @@ fun ConnectionsScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
-                    painter = painterResource(R.drawable.ic_brand_f),
+                    painter = painterResource(R.drawable.ic_brand_glacier),
                     contentDescription = null,
                     // 品牌标记自带新图标的渐变蓝底与银白/青蓝 F，交给主题着色会变成单色块
                     tint = androidx.compose.ui.graphics.Color.Unspecified,
@@ -2389,7 +2388,7 @@ private fun EmptyConnections() {
     Surface(
         Modifier.fillMaxWidth().padding(top = 40.dp),
         shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+        color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
     ) {
         Column(Modifier.padding(20.dp)) {
             Text(
@@ -3078,6 +3077,590 @@ private fun ResetSection(onClearSession: () -> Unit) {
             label = "清除登录与缓存",
             tint = DshColor.Danger,
             onClick = { confirming = true },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 冰川珠贝 · 连接首页（窄屏单栏 / 展开态双栏）
+// ---------------------------------------------------------------------------
+
+private const val CONNECTIONS_HELP =
+    "状态是探测出来的：插件在不在监听、版本多少、要不要密码。「几个会话在跑」只对当前连着的那条有效 —— 其他连接没登录过，探不到。"
+
+@Composable
+private fun glacierStatusColor(status: ConnectionProbe.Status?): Color {
+    val gc = GlacierTheme.colors
+    return when (status?.level) {
+        ConnectionProbe.Level.Offline -> gc.danger
+        ConnectionProbe.Level.Locked,
+        ConnectionProbe.Level.NoUpstream,
+        ConnectionProbe.Level.NoProxy,
+        -> gc.warn
+        ConnectionProbe.Level.Online -> gc.online
+        null -> gc.textFaint
+    }
+}
+
+@Composable
+private fun GlacierInfoNote(text: String, modifier: Modifier = Modifier) {
+    val gc = GlacierTheme.colors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .glacierGlass(shape = RoundedCornerShape(18.dp), withShadow = false)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(softAccent(0.14f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painterResource(FnhIcons.Info),
+                contentDescription = null,
+                tint = gc.accentSolid,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 16.5.sp),
+            color = gc.textDim,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun GlacierChannelRow(
+    conn: Connection,
+    status: ConnectionProbe.Status?,
+    active: Boolean,
+    probing: Boolean,
+    dead: Boolean,
+    onClick: () -> Unit,
+) {
+    val gc = GlacierTheme.colors
+    val shape = RoundedCornerShape(16.dp)
+    val host = conn.url.removePrefix("http://").removeSuffix("/")
+    val channel = channelLabel(conn.url)
+    val fg = if (dead) gc.danger else glacierStatusColor(status)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glacierGlass(shape = shape, active = active, strong = active, withShadow = false)
+            .clip(shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(30.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(
+                    if (active) Brush.verticalGradient(listOf(gc.accentStart, gc.accentEnd))
+                    else androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Transparent),
+                ),
+        )
+        Spacer(Modifier.width(8.dp))
+        Box(
+            Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(if (dead) gc.danger else glacierStatusColor(status)),
+        )
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GlacierTag(
+                    text = channel,
+                    tint = if (channel == "Tailscale") gc.accentSolid else gc.textDim,
+                    fontSize = 9.5.sp,
+                )
+                if (!dead) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        host,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = gc.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+            Text(
+                if (dead) "断联" else statusLine(status, probing),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (active) {
+            Spacer(Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(Brush.horizontalGradient(listOf(gc.accentStart, gc.accentEnd)))
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    "当前",
+                    color = gc.onAccent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlacierDeviceCard(
+    group: DeviceGroup,
+    statuses: Map<String, ConnectionProbe.Status>,
+    activeId: String?,
+    probing: Boolean,
+    onEnter: (Connection) -> Unit,
+    onEdit: (List<Connection>) -> Unit,
+) {
+    val gc = GlacierTheme.colors
+    val ctx = LocalContext.current
+    val onWifi = remember(ctx) { AutoRoute.onWifi(ctx) }
+    val anyActive = group.rows.any { it.id == activeId }
+    val pick = visibleRow(group.rows, statuses, activeId, onWifi)
+    val pickStatus = statuses[pick.conn.url]
+    val dead = pick.dead && pickStatus != null
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glacierGlass(shape = RoundedCornerShape(22.dp), active = anyActive, strong = anyActive)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (anyActive) softAccent(0.20f) else if (gc.dark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.55f))
+                    .border(1.dp, gc.glassBorderHi.copy(alpha = 0.65f), RoundedCornerShape(11.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    painterResource(FnhIcons.Device),
+                    contentDescription = null,
+                    tint = if (anyActive) gc.accentSolid else gc.text.copy(alpha = 0.76f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    group.name,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                    color = gc.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (group.rows.size > 1) {
+                    Spacer(Modifier.width(7.dp))
+                    GlacierTag("${group.rows.size} 条通道", tint = gc.textDim, fontSize = 9.sp)
+                }
+            }
+            GlacierIconButton(
+                painter = painterResource(FnhIcons.Edit),
+                contentDescription = "编辑",
+                onClick = { onEdit(group.rows) },
+                size = 32.dp,
+                iconSize = 16.dp,
+                background = false,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        GlacierChannelRow(
+            conn = pick.conn,
+            status = pickStatus,
+            active = pick.conn.id == activeId,
+            probing = probing && pickStatus == null,
+            dead = dead,
+            onClick = { onEnter(pick.conn) },
+        )
+    }
+}
+
+@Composable
+private fun GlacierDeviceSummaryCard(
+    group: DeviceGroup,
+    statuses: Map<String, ConnectionProbe.Status>,
+    activeId: String?,
+    probing: Boolean,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onEdit: () -> Unit,
+) {
+    val gc = GlacierTheme.colors
+    val ctx = LocalContext.current
+    val onWifi = remember(ctx) { AutoRoute.onWifi(ctx) }
+    val pick = visibleRow(group.rows, statuses, activeId, onWifi)
+    val st = statuses[pick.conn.url]
+    val dead = pick.dead && st != null
+    val chip = when {
+        dead -> "断联"
+        st == null -> if (probing) "检查中…" else "未检查"
+        else -> when (st.level) {
+            ConnectionProbe.Level.Online -> "${st.ms} ms"
+            ConnectionProbe.Level.Locked -> "需解锁"
+            ConnectionProbe.Level.NoUpstream, ConnectionProbe.Level.NoProxy -> "未就绪"
+            ConnectionProbe.Level.Offline -> "连不上"
+        }
+    }
+    val meta = listOf(channelLabel(pick.conn.url), "${group.rows.size} 条通道", chip).joinToString(" · ")
+    val shape = RoundedCornerShape(18.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glacierGlass(shape = shape, active = selected, strong = selected, withShadow = false)
+            .clip(shape)
+            .clickable(onClick = onSelect)
+            .padding(start = 11.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (selected) softAccent(0.20f) else if (gc.dark) Color.White.copy(alpha = 0.06f) else Color.White.copy(alpha = 0.55f))
+                .border(1.dp, gc.glassBorderHi.copy(alpha = 0.65f), RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                painterResource(FnhIcons.Device),
+                contentDescription = null,
+                tint = if (selected) gc.accentSolid else gc.text.copy(alpha = 0.76f),
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                group.name,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
+                color = gc.text,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                meta,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                color = if (dead) gc.danger else gc.textDim,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        GlacierIconButton(
+            painter = painterResource(FnhIcons.Edit),
+            contentDescription = "编辑",
+            onClick = onEdit,
+            size = 30.dp,
+            iconSize = 15.dp,
+            background = false,
+        )
+    }
+}
+
+private fun wideChannelRows(
+    rows: List<Connection>,
+    statuses: Map<String, ConnectionProbe.Status>,
+    activeId: String?,
+    onWifi: Boolean,
+): List<RowPick> {
+    val anyUsable = rows.any { c -> statuses[c.url]?.let { it.level != ConnectionProbe.Level.Offline } == true }
+    if (!anyUsable) {
+        val pick = visibleRow(rows, statuses, activeId, onWifi)
+        return listOf(RowPick(pick.conn, dead = statuses[pick.conn.url] != null))
+    }
+    return rows.sortedBy { channelRank(it.url) }.map { c ->
+        val st = statuses[c.url]
+        RowPick(c, dead = st != null && st.level == ConnectionProbe.Level.Offline)
+    }
+}
+
+@Composable
+fun ConnectionsScreen(
+    connections: List<Connection>,
+    statuses: Map<String, ConnectionProbe.Status>,
+    activeId: String?,
+    probing: Boolean,
+    onSwitch: (Connection) -> Unit,
+    onProbeAll: () -> Unit,
+    onEdit: (Connection) -> Unit,
+    onDelete: (Connection) -> Unit,
+    onAdd: () -> Unit,
+    onBack: () -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val gc = GlacierTheme.colors
+    val ctx = LocalContext.current
+    val onWifi = remember(ctx) { AutoRoute.onWifi(ctx) }
+    val topPad = rememberTopInset()
+    val window = LocalGlacierWindow.current
+    val wide = useWideLayout(window)
+    var editingRows by remember { mutableStateOf<List<Connection>?>(null) }
+    var wideSelectedKey by remember { mutableStateOf<String?>(null) }
+    val groups = groupDevices(connections, statuses)
+
+    GlacierBackground(modifier.fillMaxSize()) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .padding(top = topPad)
+                .navigationBarsPadding(),
+        ) {
+            // ── 品牌头 ──────────────────────────────────────────────
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 14.dp, top = 6.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_brand_glacier),
+                    contentDescription = null,
+                    tint = Color.Unspecified,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .shadow(8.dp, RoundedCornerShape(13.dp)),
+                )
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Fnh Go",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.Bold),
+                        color = gc.text,
+                    )
+                    Spacer(Modifier.height(1.dp))
+                    Text(
+                        if (probing) "正在检查各台电脑…" else "选择要连接的电脑",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = gc.textDim,
+                    )
+                }
+                GlacierIconButton(
+                    painter = painterResource(FnhIcons.Settings),
+                    contentDescription = "设置",
+                    onClick = onOpenSettings,
+                    size = 38.dp,
+                    iconSize = 19.dp,
+                )
+                Spacer(Modifier.width(9.dp))
+                GlacierIconButton(
+                    painter = painterResource(FnhIcons.Add),
+                    contentDescription = "添加设备",
+                    onClick = onAdd,
+                    size = 38.dp,
+                    iconSize = 20.dp,
+                    tint = gc.accentSolid,
+                )
+            }
+
+            if (wide) {
+                // ── 展开态：左选电脑，右看通道 ──────────────────────
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .width(238.dp)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("我的电脑", style = MaterialTheme.typography.labelSmall, color = gc.textDim, modifier = Modifier.weight(1f))
+                            if (groups.isNotEmpty()) GlacierTag("${groups.size} 台", tint = gc.textDim, fontSize = 9.sp)
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        groups.forEach { group ->
+                            GlacierDeviceSummaryCard(
+                                group = group,
+                                statuses = statuses,
+                                activeId = activeId,
+                                probing = probing,
+                                selected = (groups.firstOrNull { it.key == wideSelectedKey }
+                                    ?: groups.firstOrNull { it.rows.any { r -> r.id == activeId } }
+                                    ?: groups.firstOrNull())?.key == group.key,
+                                onSelect = { wideSelectedKey = group.key },
+                                onEdit = { editingRows = group.rows },
+                            )
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
+                    val selected = groups.firstOrNull { it.key == wideSelectedKey }
+                        ?: groups.firstOrNull { it.rows.any { r -> r.id == activeId } }
+                        ?: groups.firstOrNull()
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                    ) {
+                        if (selected == null) {
+                            Spacer(Modifier.height(24.dp))
+                            EmptyConnections()
+                        } else {
+                            Spacer(Modifier.height(4.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            selected.name,
+                                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
+                                            color = gc.text,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        GlacierTag("${selected.rows.size} 条通道", tint = gc.textDim, fontSize = 9.sp)
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    val activeRow = selected.rows.firstOrNull { it.id == activeId }
+                                    Text(
+                                        if (activeRow != null) "当前走${channelLabel(activeRow.url)}，自动选路已开启"
+                                        else "选择下面的通道连接这台电脑",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = gc.textDim,
+                                    )
+                                }
+                                GlacierIconButton(
+                                    painter = painterResource(FnhIcons.Edit),
+                                    contentDescription = "编辑",
+                                    onClick = { editingRows = selected.rows },
+                                    size = 34.dp,
+                                    iconSize = 17.dp,
+                                    background = false,
+                                )
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            wideChannelRows(selected.rows, statuses, activeId, onWifi).forEach { pick ->
+                                val st = statuses[pick.conn.url]
+                                GlacierChannelRow(
+                                    conn = pick.conn,
+                                    status = st,
+                                    active = pick.conn.id == activeId,
+                                    probing = probing && st == null,
+                                    dead = pick.dead && st != null,
+                                    onClick = { onSwitch(pick.conn) },
+                                )
+                                Spacer(Modifier.height(9.dp))
+                            }
+                            Spacer(Modifier.height(2.dp))
+                            GlacierSecondaryButton(
+                                text = if (probing) "检查中…" else "刷新状态",
+                                onClick = onProbeAll,
+                                enabled = !probing,
+                                modifier = Modifier.fillMaxWidth(),
+                                icon = painterResource(FnhIcons.Refresh),
+                                height = 44.dp,
+                                tint = if (probing) gc.textDim else gc.accentSolid,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            GlacierInfoNote(CONNECTIONS_HELP)
+                            Spacer(Modifier.height(22.dp))
+                        }
+                    }
+                }
+            } else {
+                // ── 窄屏 / 外屏：单栏 ────────────────────────────────
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                ) {
+                    Spacer(Modifier.height(6.dp))
+                    if (connections.isEmpty()) {
+                        EmptyConnections()
+                    } else {
+                        groups.forEach { group ->
+                            GlacierDeviceCard(
+                                group = group,
+                                statuses = statuses,
+                                activeId = activeId,
+                                probing = probing,
+                                onEnter = { onSwitch(it) },
+                                onEdit = { editingRows = it },
+                            )
+                            Spacer(Modifier.height(10.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    GlacierSecondaryButton(
+                        text = if (probing) "检查中…" else "刷新状态",
+                        onClick = onProbeAll,
+                        enabled = !probing,
+                        modifier = Modifier.fillMaxWidth(),
+                        icon = painterResource(FnhIcons.Refresh),
+                        height = 44.dp,
+                        tint = if (probing) gc.textDim else gc.accentSolid,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    GlacierInfoNote(CONNECTIONS_HELP)
+                    Spacer(Modifier.height(24.dp))
+                }
+            }
+        }
+    }
+
+    editingRows?.let { rows ->
+        DeviceDialog(
+            rows = rows,
+            statuses = statuses,
+            activeId = activeId,
+            onDismiss = { editingRows = null },
+            onSave = { updated ->
+                val stale = rows.map { it.url }.toSet() - updated.map { it.url }.toSet()
+                updated.forEach { onEdit(it) }
+                if (stale.isNotEmpty()) {
+                    ConnectionStore.forgetUrls(ctx, stale, updated.map { it.id }.toSet())
+                }
+                onProbeAll()
+                editingRows = null
+            },
+            onUseLan = { conn ->
+                onEdit(conn)
+                onSwitch(conn)
+                editingRows = null
+            },
+            onDeleteAll = {
+                rows.forEach { onDelete(it) }
+                editingRows = null
+            },
         )
     }
 }
