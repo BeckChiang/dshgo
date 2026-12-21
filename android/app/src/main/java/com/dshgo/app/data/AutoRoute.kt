@@ -19,11 +19,15 @@ object AutoRoute {
 
     fun isLanUrl(url: String): Boolean {
         val h = host(url)
-        return h.startsWith("192.168.") || h.startsWith("10.") ||
-            h.startsWith("172.16.") || h.startsWith("172.17.") || h.startsWith("172.18.") ||
-            h.startsWith("172.19.") || h.startsWith("172.2") || h.startsWith("172.30.") ||
-            h.startsWith("172.31.")
+        if (h.startsWith("192.168.") || h.startsWith("10.")) return true
+        val parts = h.split('.')
+        return parts.size == 4 && parts[0] == "172" && (parts[1].toIntOrNull() ?: -1) in 16..31
     }
+
+    /** 自动选路开关。默认关闭；只有用户在添加/编辑页明确开启过才为 true。 */
+    fun isAutoRouteEnabled(context: Context): Boolean =
+        context.getSharedPreferences("dshgo_connect", Context.MODE_PRIVATE)
+            .getBoolean("auto_route", false)
 
     fun onWifi(context: Context): Boolean {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
@@ -47,8 +51,7 @@ object AutoRoute {
     /** 返回应当使用的地址；null 表示保持不变。 */
     fun pick(context: Context, connections: List<Connection>, current: String?): String? {
         if (connections.isEmpty()) return null
-        val prefs = context.getSharedPreferences("dshgo_connect", Context.MODE_PRIVATE)
-        if (!prefs.getBoolean("auto_route", true)) return null
+        if (!isAutoRouteEnabled(context)) return null
 
         // 只考虑当前这台电脑的地址：多台电脑混在一起时，pick 到另一台的地址会让
         // 页面突然跳到别的电脑。
@@ -60,13 +63,15 @@ object AutoRoute {
             connections
         }
         if (pool.isEmpty()) return null
-        val lan = pool.firstOrNull { isLanUrl(it.url) }?.url
-        val tail = pool.firstOrNull { isTailscaleUrl(it.url) }?.url
+        val lan = pool.firstOrNull { it.channelRole() == KIND_LAN }?.url
+        val tail = pool.firstOrNull { it.channelRole() == KIND_TUNNEL }?.url
         return when {
             // 不在 Wi-Fi 上：一定走隧道；没有隧道地址就保持原样（让页面自己报错更诚实）
             !onWifi(context) -> tail?.takeIf { cur.isEmpty() || Prefs.normalize(it) != cur }
             // 在同一局域网：优先局域网地址，没有就用隧道
-            lan != null && cur.isNotEmpty() && isTailscaleUrl(cur) -> lan
+            lan != null && cur.isNotEmpty() &&
+                (pool.firstOrNull { Prefs.normalize(it.url) == cur }?.channelRole()
+                    ?: inferChannelKind(cur)) == KIND_TUNNEL -> lan
             lan == null -> tail?.takeIf { cur.isEmpty() || Prefs.normalize(it) != cur }
             else -> null
         }

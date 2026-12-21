@@ -34,8 +34,8 @@ object WidgetDevice {
         if (rows.isEmpty()) return target.url.trim().trimEnd('/')
 
         val wifi = AutoRoute.onWifi(ctx)
-        val lan = rows.firstOrNull { AutoRoute.isLanUrl(it.url) }
-        val tail = rows.firstOrNull { AutoRoute.isTailscaleUrl(it.url) }
+        val lan = rows.firstOrNull { it.channelRole() == KIND_LAN }
+        val tail = rows.firstOrNull { it.channelRole() == KIND_TUNNEL }
         val best = when {
             wifi && lan != null -> lan
             !wifi && tail != null -> tail
@@ -63,8 +63,8 @@ object WidgetDevice {
 
         val rows = conns.filter { it.deviceKey() == target.deviceKey() }.ifEmpty { listOf(target) }
         val wifi = AutoRoute.onWifi(ctx)
-        val lan = rows.filter { AutoRoute.isLanUrl(it.url) }
-        val tail = rows.filter { AutoRoute.isTailscaleUrl(it.url) }
+        val lan = rows.filter { it.channelRole() == KIND_LAN }
+        val tail = rows.filter { it.channelRole() == KIND_TUNNEL }
         val ordered = buildList {
             if (wifi) {
                 addAll(lan); addAll(tail)

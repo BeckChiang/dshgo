@@ -1,6 +1,6 @@
 {
-  "version": "4.6.4-beck",
+  "version": "4.6.5-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "4.6.4 冰川珠贝实验版：网络切换/回前台立即探测并自动恢复隧道，隧道按 VpnService 存活状态检测；小组件刷新键改为带文字的明显胶囊，点击先检查隧道并强制拉取，底部显示隧道与刷新结果；设置所有板块统一为珠母玻璃风格（5.0 待验收确认）"
+  "notes": "4.6.5 冰川珠贝实验版：新设备自动选路默认关闭；每台设备最多两个地址（局域网 + 隧道）并可区分角色、配齐后隐藏添加入口；切网/插件回报时保护已配置隧道不被覆盖或隐藏，并修复 172.16–31 局域网识别；隧道在其它 VPN（如 Clash 的 VPN 模式）占用时保持待命、不抢占，关闭后自动重连（5.0 待验收确认）"
 }

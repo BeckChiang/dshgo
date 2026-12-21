@@ -34,7 +34,30 @@ data class Connection(
      * 在出门时永远合并不了，用户看到的是两台机器。
      */
     val deviceId: String = "",
+    /**
+     * 用户设置的通道角色：`lan`（局域网）或 `tunnel`（隧道/Tailscale）。
+     *
+     * 空串是老数据：按地址推断。显式记下角色后，MagicDNS 之类的非 100.x
+     * 隧道地址不会被误当成局域网地址，切网时也不会被电脑上报的 LAN 地址覆盖。
+     */
+    val kind: String = "",
 )
+
+const val KIND_LAN = "lan"
+const val KIND_TUNNEL = "tunnel"
+
+/** 仅按地址推断通道角色；识别不了返回空串，绝不硬猜。 */
+fun inferChannelKind(url: String): String = when {
+    AutoRoute.isTailscaleUrl(url) -> KIND_TUNNEL
+    AutoRoute.isLanUrl(url) -> KIND_LAN
+    else -> ""
+}
+
+/** 优先用用户保存的角色；老数据没有 kind 时才按地址推断。 */
+fun Connection.channelRole(): String = when (kind) {
+    KIND_LAN, KIND_TUNNEL -> kind
+    else -> inferChannelKind(url)
+}
 
 /**
  * 连接列表的存取。
@@ -85,6 +108,7 @@ object ConnectionStore {
                     url = url,
                     lastUsedAt = o.optLong("lastUsedAt", 0L),
                     deviceId = o.optString("deviceId"),
+                    kind = o.optString("kind"),
                 ),
             )
         }
@@ -140,17 +164,17 @@ object ConnectionStore {
             val conn = list[i]
             val st = statuses[conn.url] ?: continue
             if (st.deviceId.isBlank()) continue
-            val host = runCatching { java.net.URI(conn.url).host.orEmpty() }.getOrDefault("")
-            val isTail = host.startsWith("100.")
-            val reported = (if (isTail) st.tailUrls else st.lanUrls)
-                .firstOrNull { it.startsWith("http") } ?: continue
+            // 只同步由系统维护的局域网地址。隧道是用户设置的入口（可能是域名），
+            // 绝不因切网/电脑上报而改写；旧数据里缺 kind 的地址按地址推断。
+            if (conn.channelRole() != KIND_LAN) continue
+            val reported = st.lanUrls.firstOrNull { it.startsWith("http") } ?: continue
             val normalized = reported.trimEnd('/')
             if (normalized == conn.url) continue
             // 新地址已经属于另一条连接：那是「换过来」而不是「原地漂移」，别合并错了
             if (normalized in taken) continue
             taken.remove(conn.url)
             taken.add(normalized)
-            list[i] = conn.copy(url = normalized)
+            list[i] = conn.copy(url = normalized, kind = KIND_LAN)
             changed++
         }
         if (changed > 0) persist(ctx, list)
@@ -210,51 +234,56 @@ object ConnectionStore {
                 val c = list[i]
                 if (c.deviceId.isNotBlank()) continue
                 if (Prefs.normalize(c.url) !in reportedSet) continue
+                val role = c.channelRole().ifBlank {
+                    when (Prefs.normalize(c.url)) {
+                        lan -> KIND_LAN
+                        tail -> KIND_TUNNEL
+                        else -> ""
+                    }
+                }
                 list[i] = c.copy(
                     deviceId = deviceId,
                     name = c.name.ifBlank { deviceName },
+                    kind = role,
                 )
                 changed = true
             }
-            // 2) 原地对齐同设备已有通道（LAN 行更新为新 LAN，Tail 行更新为新 Tail）
+            // 2) 只原地对齐局域网行；隧道行保持用户设置不变，只在没名字时补名称。
             for (i in list.indices) {
                 val c = list[i]
                 if (c.deviceId != deviceId) continue
-                val isTail = AutoRoute.isTailscaleUrl(c.url)
-                val reported = if (isTail) tail else lan
-                val old = Prefs.normalize(c.url)
-                if (reported == null) {
-                    if (c.name.isBlank() && deviceName.isNotBlank()) {
-                        list[i] = c.copy(name = deviceName)
-                        changed = true
+                var updated = c
+                if (updated.name.isBlank() && deviceName.isNotBlank()) updated = updated.copy(name = deviceName)
+                if (updated.channelRole() == KIND_LAN && lan != null) {
+                    val old = Prefs.normalize(updated.url)
+                    if (lan != old && lan !in taken) {
+                        taken.remove(old)
+                        taken.add(lan)
+                        updated = updated.copy(url = lan, kind = KIND_LAN)
                     }
-                    continue
                 }
-                if (reported == old) {
-                    if (c.name.isBlank() && deviceName.isNotBlank()) {
-                        list[i] = c.copy(name = deviceName)
-                        changed = true
-                    }
-                    continue
+                if (updated != c) {
+                    list[i] = updated
+                    changed = true
                 }
-                if (reported in taken) continue
-                taken.remove(old)
-                taken.add(reported)
-                list[i] = c.copy(url = reported, name = c.name.ifBlank { deviceName })
-                changed = true
             }
-            // 3) 补齐缺失的通道：只加这次电脑亲口上报且尚未被占用的地址
-            fun hasChannel(url: String): Boolean =
-                list.any { it.deviceId == deviceId && AutoRoute.isTailscaleUrl(it.url) == AutoRoute.isTailscaleUrl(url) }
-            for (url in listOfNotNull(lan, tail)) {
-                if (url in taken || hasChannel(url)) continue
-                list.add(Connection(id = newId(), name = deviceName, url = url, deviceId = deviceId))
+            // 3) 补齐缺失的通道：每台电脑最多两个入口（一个局域网 + 一个隧道）
+            var ownedCount = list.count { it.deviceId == deviceId }
+            fun hasChannel(role: String): Boolean =
+                list.any { it.deviceId == deviceId && it.channelRole() == role }
+            for ((role, url) in listOf(KIND_LAN to lan, KIND_TUNNEL to tail)) {
+                if (url == null || ownedCount >= 2) continue
+                if (url in taken || hasChannel(role)) continue
+                list.add(
+                    Connection(id = newId(), name = deviceName, url = url, deviceId = deviceId, kind = role),
+                )
+                ownedCount++
                 taken.add(url)
                 changed = true
             }
         } else if (source != null && source !in taken) {
             // 老版本插件没有 deviceId：至少把它记成一条能连的地址
-            list.add(Connection(id = newId(), name = "", url = source))
+            list.add(Connection(id = newId(), name = "", url = source, kind = inferChannelKind(source)))
             changed = true
         }
         if (changed) persist(ctx, list)
@@ -265,7 +294,7 @@ object ConnectionStore {
         if (pool.isEmpty()) return null
         val onLan = AutoRoute.onWifi(ctx)
         return pool.firstOrNull { Prefs.normalize(it.url) == (if (onLan) lan else tail) }
-            ?: pool.firstOrNull { onLan && AutoRoute.isLanUrl(it.url) }
+            ?: pool.firstOrNull { onLan && it.channelRole() == KIND_LAN }
             ?: pool.firstOrNull { source != null && Prefs.normalize(it.url) == source }
             ?: pool.firstOrNull { it.url == lan || it.url == tail }
             ?: pool.first()
@@ -286,18 +315,19 @@ object ConnectionStore {
             val conn = list[i]
             val id = conn.deviceId.ifBlank { deviceId }
             if (id != deviceId) continue
-            val host = runCatching { java.net.URI(conn.url).host.orEmpty() }.getOrDefault("")
-            val isTail = host.startsWith("100.")
+            // 只修正系统维护的局域网地址。隧道（包括老数据的 100.x 和用户
+            // 手填的域名隧道）一律保持原样：切网只该改变选用哪条，不该改设置。
+            if (conn.channelRole() != KIND_LAN) continue
             // 挑一条真能连的：老版本 PC 插件会把 Clash TUN 的 198.18.0.1 混进
             // lan 列表，照第一条写就把这条连接改废了（只在 PC 内部有效）。
             // 一条都挑不出来时保持原地址不动 —— 宁可留着旧地址，也不要清空。
-            val reported = LanUrls.pick(if (isTail) tailUrls else lanUrls) ?: continue
+            val reported = LanUrls.pick(lanUrls) ?: continue
             val normalized = reported.trimEnd('/')
             if (normalized == conn.url) continue
             if (normalized in taken) continue
             taken.remove(conn.url)
             taken.add(normalized)
-            list[i] = conn.copy(url = normalized, deviceId = deviceId)
+            list[i] = conn.copy(url = normalized, deviceId = deviceId, kind = KIND_LAN)
             changed++
         }
         if (changed > 0) persist(ctx, list)
@@ -322,6 +352,12 @@ object ConnectionStore {
         val doomedIds = doomed.map { it.id }.toHashSet()
         val keep = list.filter { it.id !in doomedIds }
         persist(ctx, keep)
+        val prefs = Prefs(ctx)
+        // 必须同时从 known_urls / entry_url 摘掉，否则 all() 对账会把它们复活。
+        doomed.forEach { prefs.forgetUrl(it.url) }
+        if (prefs.entryUrl() in doomed.map { it.url }) {
+            prefs.setEntryUrl(keep.first().url)
+        }
         if (sp(ctx).getString(KEY_ACTIVE, null) in doomedIds) {
             sp(ctx).edit().putString(KEY_ACTIVE, keep.first().id).commit()
         }
@@ -416,7 +452,7 @@ object ConnectionStore {
             markUsed(ctx, existing.id)
             return existing
         }
-        val created = upsert(ctx, Connection(id = "", name = "", url = url))
+        val created = upsert(ctx, Connection(id = "", name = "", url = url, kind = inferChannelKind(url)))
         setActive(ctx, created.id)
         return created
     }
@@ -451,7 +487,8 @@ object ConnectionStore {
                     .put("name", c.name)
                     .put("url", c.url)
                     .put("lastUsedAt", c.lastUsedAt)
-                    .put("deviceId", c.deviceId),
+                    .put("deviceId", c.deviceId)
+                    .put("kind", c.kind),
             )
         }
         sp(ctx).edit().putString(KEY_LIST, arr.toString()).commit()
@@ -479,6 +516,7 @@ object ConnectionStore {
 
         val missing = known.filterNot { it.isEmpty() }
             .filter { url -> (0 until arr.length()).none { arr.optJSONObject(it)?.optString("url") == url } }
+            .filter { url -> LanUrls.isUsable(hostOf(url)) }
         val needCurrent = current.isNotEmpty() &&
             (0 until arr.length()).none { arr.optJSONObject(it)?.optString("url") == current }
 
@@ -498,11 +536,14 @@ object ConnectionStore {
                     url = u,
                     lastUsedAt = o.optLong("lastUsedAt", 0L),
                     deviceId = o.optString("deviceId"),
+                    kind = o.optString("kind"),
                 ),
             )
         }
         for (url in missing) {
-            if (list.none { it.url == url }) list.add(Connection(id = deriveId(url), name = "", url = url))
+            if (list.none { it.url == url }) {
+                list.add(Connection(id = deriveId(url), name = "", url = url, kind = inferChannelKind(url)))
+            }
         }
         persist(ctx, list)
 

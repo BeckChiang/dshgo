@@ -10,6 +10,10 @@ import com.dshgo.app.data.PhysicalNet
 import com.dshgo.app.data.AutoConnect
 import com.dshgo.app.data.ConnectionProbe
 import com.dshgo.app.data.Connection
+import com.dshgo.app.data.KIND_LAN
+import com.dshgo.app.data.KIND_TUNNEL
+import com.dshgo.app.data.channelRole
+import com.dshgo.app.data.inferChannelKind
 import com.dshgo.app.data.PairingPayload
 import androidx.biometric.BiometricManager
 import com.dshgo.app.data.UnlockClient
@@ -1955,7 +1959,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 val better = refreshed.firstOrNull { c ->
                     c.deviceId.isNotBlank() && c.deviceId == active?.deviceId &&
                         c.url != ui.entryUrl &&
-                        AutoRoute.isLanUrl(c.url) &&
+                        c.channelRole() == KIND_LAN &&
                         AutoRoute.onWifi(this@MainActivity) &&
                         statuses[c.url]?.level == ConnectionProbe.Level.Online
                 }
@@ -2234,7 +2238,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (TsTunnel.tunUp()) return false
         if (TsTunnel.otherVpnActive(this)) return false
         val tailDead = statuses.entries.any { (url, st) ->
-            AutoRoute.isTailscaleUrl(url) && st.level == ConnectionProbe.Level.Offline
+            ((runCatching { ConnectionStore.all(this).firstOrNull { it.url == url }?.channelRole() }
+                .getOrNull() ?: inferChannelKind(url)) == KIND_TUNNEL) &&
+                st.level == ConnectionProbe.Level.Offline
         }
         if (!tailDead) return false
         val now = System.currentTimeMillis()
@@ -2285,7 +2291,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         fun rank(c: Connection): Int {
             val st = ui.connStatuses[c.url]
             val online = st?.level == ConnectionProbe.Level.Online
-            val lan = AutoRoute.isLanUrl(c.url)
+            val lan = c.channelRole() == KIND_LAN
             return when {
                 online && lan == onWifi -> 0
                 online -> 1

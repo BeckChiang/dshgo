@@ -29,6 +29,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.dshgo.app.data.Connection
+import com.dshgo.app.data.KIND_LAN
+import com.dshgo.app.data.KIND_TUNNEL
+import com.dshgo.app.data.channelRole
+import com.dshgo.app.data.inferChannelKind
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.LinearProgressIndicator
@@ -199,7 +203,11 @@ fun SetupScreen(
             },
         )
     }
-    var autoRoute by remember { mutableStateOf(prefs.getBoolean(PREF_AUTO, true)) }
+    // 默认关闭：添加新设备时尤其必须是关的（fresh 不继承上一次或旧版本留下的开关），
+    // 只有用户在本页主动打开并通过外网地址验证后才启用自动选路。
+    var autoRoute by remember {
+        mutableStateOf(if (fresh) false else prefs.getBoolean(PREF_AUTO, false))
+    }
 
     // 外网地址的连通性结论。自动选路必须建立在「这条地址真的能用」之上 ——
     // 否则出门在外会选到一条根本连不上的路，用户只看到「连不上」。
@@ -547,6 +555,9 @@ fun SetupScreen(
                             if (connecting || tailChecking) return@GlacierPrimaryButton
                             verifyTail { ok ->
                                 val lan = text.trim()
+                                // 新设备页默认关闭自动选路；真正连上时把这一选择落盘，
+                                // 避免上一次安装留下的 auto_route=true 在后台继续生效。
+                                if (fresh) prefs.edit().putBoolean(PREF_AUTO, autoRoute).apply()
                                 // 外网验过且允许自动选路才可能选到外网；否则老老实实用局域网那条
                                 val pick = when {
                                     !ok -> lan
@@ -2651,12 +2662,19 @@ private fun groupDevices(
     return buckets.map { (key, rows) ->
         val name = rows.firstNotNullOfOrNull { statuses[it.url]?.deviceName?.takeIf(String::isNotBlank) }
             ?: rows.first().displayName().substringBefore(" ·")
-        DeviceGroup(key, name, rows.sortedBy { channelRank(it.url) })
+        DeviceGroup(key, name, rows.sortedBy { channelRank(it) })
     }
 }
 
 /** 局域网先、Tailscale 后：同 Wi-Fi 下先看到的应该是能直连的那条。 */
-private fun channelRank(url: String): Int = if (channelLabel(url) == "Tailscale") 1 else 0
+private fun channelRank(conn: Connection): Int = if (conn.channelRole() == KIND_TUNNEL) 1 else 0
+
+/** 通道名称：优先用户保存的角色；老数据/未知地址再按地址推断。 */
+private fun Connection.roleLabel(): String = when (channelRole()) {
+    KIND_TUNNEL -> "Tailscale"
+    KIND_LAN -> "局域网"
+    else -> channelLabel(url)
+}
 
 private fun channelLabel(url: String): String {
     val host = runCatching { java.net.URI(url).host.orEmpty() }.getOrDefault("")
@@ -2685,8 +2703,8 @@ private fun visibleRow(
     onWifi: Boolean,
 ): RowPick {
     fun usable(c: Connection) = statuses[c.url]?.let { it.level != ConnectionProbe.Level.Offline } ?: false
-    val lan = rows.firstOrNull { channelLabel(it.url) == "局域网" }
-    val tail = rows.firstOrNull { channelLabel(it.url) == "Tailscale" }
+    val lan = rows.firstOrNull { it.channelRole() == KIND_LAN }
+    val tail = rows.firstOrNull { it.channelRole() == KIND_TUNNEL }
     val usableRows = listOfNotNull(lan, tail).filter(::usable)
     // 规则（用户定的）：两条都不可用 → 不露地址，只写「断联」；
     // 一条可用 → 只显示它；两条都可用 → 优先局域网（同一个 Wi-Fi 下最快）。
@@ -2910,6 +2928,10 @@ private fun DeviceDialog(
     // 以前这个对话框只能改现有行，于是「一台电脑只有一条通道」时用户无路可走。
     var extras by remember { mutableStateOf(emptyList<Connection>()) }
     val allRows = rows + extras
+    val roles = allRows.map { it.channelRole() }
+    val hasLan = KIND_LAN in roles
+    val hasTunnel = KIND_TUNNEL in roles
+    val slotsFull = allRows.size >= 2
     var confirmDelete by remember { mutableStateOf(false) }
 
     val c = GlacierTheme.colors
@@ -2964,7 +2986,7 @@ private fun DeviceDialog(
                         )
                         Spacer(Modifier.size(2.dp))
                         Text(
-                            "${allRows.size} 条通道 · 同一台电脑",
+                            "${allRows.size} 条通道 · 最多 2 个地址",
                             fontSize = 11.5.sp,
                             color = c.textDim,
                         )
@@ -3000,30 +3022,37 @@ private fun DeviceDialog(
                         ) {
                             Column {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
+                                    val roleLabel = row.roleLabel()
                                     Text(
-                                        channelLabel(row.url),
+                                        roleLabel,
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (channelLabel(row.url) == "Tailscale") c.accentSolid else c.text,
+                                        color = if (row.channelRole() == KIND_TUNNEL) c.accentSolid else c.text,
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     if (current) {
                                         GlacierTag("当前使用", tint = c.accentSolid, fontSize = 9.sp)
                                     }
                                     Spacer(Modifier.weight(1f))
-                                    Text(
-                                        "${st?.ms ?: 0} ms",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = c.textDim,
-                                    )
+                                    if (st != null && !row.id.startsWith("new-")) {
+                                        Text(
+                                            "${st.ms} ms",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = c.textDim,
+                                        )
+                                    }
                                 }
                                 Spacer(Modifier.height(10.dp))
                                 GlacierTextField(
                                     value = urls[row.id] ?: row.url,
                                     onValueChange = { urls[row.id] = it },
                                     modifier = Modifier.fillMaxWidth(),
-                                    label = "地址",
+                                    label = when (row.channelRole()) {
+                                        KIND_LAN -> "局域网地址"
+                                        KIND_TUNNEL -> "隧道地址（Tailscale）"
+                                        else -> "地址"
+                                    },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                                     monospace = true,
@@ -3069,39 +3098,60 @@ private fun DeviceDialog(
                         Spacer(Modifier.height(10.dp))
                     }
 
-                    // 再加一条地址：在本地先加空行，保存时才真正落库
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(c.fieldBg)
-                            .border(1.dp, c.fieldBorder, RoundedCornerShape(16.dp))
-                            .clickable {
-                                val fresh = Connection(
-                                    id = "new-" + System.nanoTime(),
-                                    name = "",
-                                    url = "",
-                                    deviceId = first.deviceId,
-                                )
-                                extras = extras + fresh
-                                urls[fresh.id] = ""
-                            }
-                            .padding(vertical = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    // 每台设备最多两个槽位：一个局域网地址、一个隧道地址。
+                    // 缺哪个就只提供哪个入口；两个都配好后不再显示添加入口。
+                    if (slotsFull) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Icon(
-                                painter = painterResource(FnhIcons.Add),
+                                painter = painterResource(FnhIcons.Info),
                                 contentDescription = null,
-                                tint = c.accentSolid,
-                                modifier = Modifier.size(15.dp),
+                                tint = c.textDim,
+                                modifier = Modifier.size(14.dp),
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                "再加一条地址（同一台电脑的另一个入口）",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.accentSolid,
+                                "已达到 2 个地址上限（局域网 + 隧道）",
+                                fontSize = 11.5.sp,
+                                color = c.textDim,
+                            )
+                        }
+                    } else {
+                        if (!hasLan) {
+                            DeviceAddAddressButton(
+                                text = "添加局域网地址",
+                                onClick = {
+                                    val fresh = Connection(
+                                        id = "new-" + System.nanoTime(),
+                                        name = "",
+                                        url = "",
+                                        deviceId = first.deviceId,
+                                        kind = KIND_LAN,
+                                    )
+                                    extras = extras + fresh
+                                    urls[fresh.id] = ""
+                                },
+                            )
+                        }
+                        if (!hasTunnel) {
+                            if (!hasLan) Spacer(Modifier.height(8.dp))
+                            DeviceAddAddressButton(
+                                text = "添加隧道地址",
+                                onClick = {
+                                    val fresh = Connection(
+                                        id = "new-" + System.nanoTime(),
+                                        name = "",
+                                        url = "",
+                                        deviceId = first.deviceId,
+                                        kind = KIND_TUNNEL,
+                                    )
+                                    extras = extras + fresh
+                                    urls[fresh.id] = ""
+                                },
                             )
                         }
                     }
@@ -3248,7 +3298,7 @@ private fun DeviceDialog(
                             )
                         }
                     }
-                    val lanRow = rows.firstOrNull { channelLabel(it.url) == "局域网" }
+                    val lanRow = allRows.firstOrNull { it.channelRole() == KIND_LAN }
                     if (lanFetched != null && lanRow != null && urls[lanRow.id] != lanFetched) {
                         Spacer(Modifier.height(8.dp))
                         GlacierSecondaryButton(
@@ -3260,7 +3310,7 @@ private fun DeviceDialog(
                             height = 42.dp,
                         )
                     }
-                    if (lanFetched != null && lanRow == null) {
+                    if (lanFetched != null && lanRow == null && !slotsFull) {
                         Spacer(Modifier.height(8.dp))
                         GlacierSecondaryButton(
                             text = "用这个地址添加一条局域网入口",
@@ -3272,6 +3322,7 @@ private fun DeviceDialog(
                                     name = "",
                                     url = lanFetched!!,
                                     deviceId = first.deviceId,
+                                    kind = KIND_LAN,
                                 )
                                 extras = extras + fresh
                                 urls[fresh.id] = lanFetched!!
@@ -3359,9 +3410,17 @@ private fun DeviceDialog(
                                             name = name.trim(),
                                             url = url,
                                             deviceId = first.deviceId,
+                                            kind = row.kind.ifBlank { inferChannelKind(url) },
                                         )
                                     } else {
-                                        row.copy(name = name.trim(), url = url)
+                                        row.copy(
+                                            name = name.trim(),
+                                            url = url,
+                                            // 用户显式指定的角色保持不变；旧数据按改后的地址重新归类。
+                                            kind = row.kind.ifBlank {
+                                                inferChannelKind(url).ifBlank { row.channelRole() }
+                                            },
+                                        )
                                     }
                                 },
                             )
@@ -3377,20 +3436,42 @@ private fun DeviceDialog(
     }
 }
 
+@Composable
+private fun DeviceAddAddressButton(text: String, onClick: () -> Unit) {
+    val c = GlacierTheme.colors
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(c.fieldBg)
+            .border(1.dp, c.fieldBorder, RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                painter = painterResource(FnhIcons.Add),
+                contentDescription = null,
+                tint = c.accentSolid,
+                modifier = Modifier.size(15.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = c.accentSolid,
+            )
+        }
+    }
+}
+
 // ---------------- 连接页：两条地址 + 自动选路 ----------------
 
 private const val PREF_LAN = "lan_url"
 private const val PREF_TAIL = "tail_url"
 private const val PREF_AUTO = "auto_route"
-
-/** 当前是否接在 Wi-Fi / 以太网上：家里局域网只有这两种网络能直连。 */
-private fun isOnWifi(context: Context): Boolean {
-    val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
-    val network = cm.activeNetwork ?: return false
-    val caps = cm.getNetworkCapabilities(network) ?: return false
-    return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
-}
 
 /** 自动选路：Wi-Fi 优先局域网地址，移动网络优先 Tailscale 地址；空的那条自然退到另一条。 */
 private fun autoPickUrl(context: Context, lan: String, tail: String): String {
@@ -3399,7 +3480,7 @@ private fun autoPickUrl(context: Context, lan: String, tail: String): String {
     return when {
         t.isBlank() -> l
         l.isBlank() -> t
-        isOnWifi(context) -> l
+        AutoRoute.onWifi(context) -> l
         else -> t
     }
 }
@@ -3549,7 +3630,7 @@ private fun GlacierChannelRow(
     val view = LocalView.current
     val shape = RoundedCornerShape(16.dp)
     val host = conn.url.removePrefix("http://").removeSuffix("/")
-    val channel = channelLabel(conn.url)
+    val channel = conn.roleLabel()
     val fg = if (probing) gc.accentSolid else if (dead) gc.danger else glacierStatusColor(status)
     Row(
         modifier = Modifier
@@ -3593,7 +3674,7 @@ private fun GlacierChannelRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 GlacierTag(
                     text = channel,
-                    tint = if (channel == "Tailscale") gc.accentSolid else gc.textDim,
+                    tint = if (conn.channelRole() == KIND_TUNNEL) gc.accentSolid else gc.textDim,
                     fontSize = 9.5.sp,
                 )
                 if (!dead) {
@@ -3648,12 +3729,10 @@ private fun GlacierDeviceCard(
     onRefresh: () -> Unit,
 ) {
     val gc = GlacierTheme.colors
-    val ctx = LocalContext.current
-    val onWifi = remember(ctx) { AutoRoute.onWifi(ctx) }
     val anyActive = group.rows.any { it.id == activeId }
-    val pick = visibleRow(group.rows, statuses, activeId, onWifi)
-    val pickStatus = statuses[pick.conn.url]
-    val dead = pick.dead && pickStatus != null
+    // 设备卡展示这台电脑的全部入口（最多两条：局域网 + 隧道）。
+    // 切网只改变哪条在当前网络可用，绝不把用户设置的隧道行藏掉。
+    val orderedRows = group.rows.sortedBy { channelRank(it) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -3714,14 +3793,18 @@ private fun GlacierDeviceCard(
             )
         }
         Spacer(Modifier.height(8.dp))
-        GlacierChannelRow(
-            conn = pick.conn,
-            status = pickStatus,
-            active = pick.conn.id == activeId,
-            probing = probing,
-            dead = dead,
-            onClick = { onEnter(pick.conn) },
-        )
+        orderedRows.forEachIndexed { index, conn ->
+            if (index > 0) Spacer(Modifier.height(8.dp))
+            val st = statuses[conn.url]
+            GlacierChannelRow(
+                conn = conn,
+                status = st,
+                active = conn.id == activeId,
+                probing = probing,
+                dead = st != null && st.level == ConnectionProbe.Level.Offline,
+                onClick = { onEnter(conn) },
+            )
+        }
     }
 }
 
@@ -3739,7 +3822,7 @@ private fun GlacierDeviceSummaryCard(
     val gc = GlacierTheme.colors
     val view = LocalView.current
     val ctx = LocalContext.current
-    val onWifi = remember(ctx) { AutoRoute.onWifi(ctx) }
+    val onWifi = AutoRoute.onWifi(ctx)
     val pick = visibleRow(group.rows, statuses, activeId, onWifi)
     val st = statuses[pick.conn.url]
     val dead = pick.dead && st != null
@@ -3754,7 +3837,7 @@ private fun GlacierDeviceSummaryCard(
             ConnectionProbe.Level.Offline -> "无法连接"
         }
     }
-    val meta = listOf(channelLabel(pick.conn.url), "${group.rows.size} 条通道", chip).joinToString(" · ")
+    val meta = listOf(pick.conn.roleLabel(), "${group.rows.size} 条通道", chip).joinToString(" · ")
     val shape = RoundedCornerShape(18.dp)
     Row(
         modifier = Modifier
@@ -3825,15 +3908,9 @@ private fun GlacierDeviceSummaryCard(
 private fun wideChannelRows(
     rows: List<Connection>,
     statuses: Map<String, ConnectionProbe.Status>,
-    activeId: String?,
-    onWifi: Boolean,
 ): List<RowPick> {
-    val anyUsable = rows.any { c -> statuses[c.url]?.let { it.level != ConnectionProbe.Level.Offline } == true }
-    if (!anyUsable) {
-        val pick = visibleRow(rows, statuses, activeId, onWifi)
-        return listOf(RowPick(pick.conn, dead = statuses[pick.conn.url] != null))
-    }
-    return rows.sortedBy { channelRank(it.url) }.map { c ->
+    // 与窄屏一致：所有已设置的入口都列出，断联的只标红状态，不隐藏。
+    return rows.sortedBy { channelRank(it) }.map { c ->
         val st = statuses[c.url]
         RowPick(c, dead = st != null && st.level == ConnectionProbe.Level.Offline)
     }
@@ -3858,7 +3935,7 @@ fun ConnectionsScreen(
 ) {
     val gc = GlacierTheme.colors
     val ctx = LocalContext.current
-    val onWifi = remember(ctx) { AutoRoute.onWifi(ctx) }
+    val autoRouteOn = AutoRoute.isAutoRouteEnabled(ctx)
     val topPad = rememberTopInset()
     val window = LocalGlacierWindow.current
     val wide = useWideLayout(window)
@@ -4000,7 +4077,7 @@ fun ConnectionsScreen(
                                     Spacer(Modifier.height(4.dp))
                                     val activeRow = selected.rows.firstOrNull { it.id == activeId }
                                     Text(
-                                        if (activeRow != null) "当前走${channelLabel(activeRow.url)}，自动选路已开启"
+                                        if (activeRow != null) "当前走${activeRow.roleLabel()}，自动选路" + if (autoRouteOn) "已开启" else "已关闭"
                                         else "选择下面的通道连接这台电脑",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                                         color = gc.textDim,
@@ -4016,7 +4093,7 @@ fun ConnectionsScreen(
                                 )
                             }
                             Spacer(Modifier.height(12.dp))
-                            wideChannelRows(selected.rows, statuses, activeId, onWifi).forEach { pick ->
+                            wideChannelRows(selected.rows, statuses).forEach { pick ->
                                 val st = statuses[pick.conn.url]
                                 GlacierChannelRow(
                                     conn = pick.conn,
