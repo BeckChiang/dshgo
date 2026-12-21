@@ -4,7 +4,7 @@
 
 > 把只监听 `127.0.0.1` 的 [DSH（DeepSeek Harness）](https://github.com/deepseek-ai) `dsh web` 安全地延伸到手机：一台电脑一张卡，局域网与 Tailscale 双通道自动选路，移动端界面适配、桌面小组件、常驻通知与审批、统一的日志与诊断。
 
-**当前版本：App `5.0.1`（versionCode `135`） · DSH 插件 `2.1.12`**（两个版本号相互独立，插件版本在 App 设备列表里显示为 `v2.1.x`）。
+**当前版本：App `5.0.2`（versionCode `136`） · DSH 插件 `2.1.13`**（两个版本号相互独立，插件版本在 App 设备列表里显示为 `v2.1.x`）。
 
 Fnh Go 是 [xiazhi88/dshgo](https://github.com/xiazhi88/dshgo)（MIT）的社区分支。上游提供了「局域网反代 + Android WebView App」的完整底座；本分支在此基础上重做了设备与通道管理、内嵌 Tailscale 隧道、冰川珠贝（Glacier）视觉体系、统一日志诊断，并持续优化后台耗电与流量。
 
@@ -27,6 +27,11 @@ Fnh Go 是 [xiazhi88/dshgo](https://github.com/xiazhi88/dshgo)（MIT）的社区
 
 ## 5.0.x 亮点
 
+- **小组件「后台不刷新 / 偶尔 502」修复（5.0.2）**：
+  - **App 直连不绕系统代理**：所有访问电脑端端点（小组件状态、事件流、登录解锁、连接探测、自动选路、页面抓取）的 OkHttp 客户端统一 `Proxy.NO_PROXY`，Clash 等 VPN 的 HTTP 代理不再阻断局域网/Tailscale 直连。
+  - **瞬时网关错误不闪断**：小组件状态拉取遇到 HTTP 502/503/504 时在同一地址等待 350ms 重试一次，仍失败才换通道；手动刷新结果保留 30 秒，自动刷新只在「正在连接」时短暂提示，不再长期停在「刷新中 / 检查中…」。
+  - **后台刷新有节奏也有兜底**：App 可见且亮屏约 10 秒一拍、退到后台但亮屏约 15 秒一拍、息屏约 60 秒一拍，统一走 `WidgetRefresher` 的节流/去重/退避（失败 10s 起翻倍封顶 120s）；单次拉取看门狗 9 秒；`AlarmManager.setAndAllowWhileIdle` 每约 1 分钟自续下一次兜底，不再依赖 App 进程或常驻通知存活。
+  - **电脑端插件不再被历史会话拖慢**：插件 2.1.13 把全量列表冷构建的完整日志读取限制在最近 12 条会话、单次请求共享 24 条预算；过期指标先返回缓存并后台单路补读；`/__dshgo__/widget/state` 响应缓存由 20 秒缩短为 4 秒，桌面刷新更及时。
 - **小组件刷新卡死修复与后台兜底（5.0.1）**：刷新完成先清除进行中标志再画终稿，不再停在「刷新中」；补跑/强制/手动失败状态机可单测；`AlarmManager` 约每分钟唤醒刷新，App 不在后台、进程被回收、常驻通知关闭时仍能更新，开机/覆盖安装/重新打开自动恢复计划。
 - **后台更省电、更少无效请求**：小组件刷新按需执行、事件流与通知去重、网络切换抖动合并、固定地址不再重复做 TCP 探活；注入脚本去掉永久 DOM 轮询。
 - **修复停用隧道后自己启动、以及抢占 Clash 等其它 VPN**：所有自动拉起路径只认用户意图；Go 引擎 `establish()` 与系统 `VpnService` 入口双重校验，系统回收重启不再复活服务，遇到其它 VPN 主动退让。
@@ -97,7 +102,7 @@ Fnh Go 是 [xiazhi88/dshgo](https://github.com/xiazhi88/dshgo)（MIT）的社区
 - **完成/审批通知**：通过 DSH 事件流实时感知会话状态；完成通知按会话原子认领，每轮只弹一次，带答复摘要；后台内部会话（如 `mnemon-review-*`）不打扰；审批可直接在通知里允许/拒绝。
 - **会话小组件（3×2）**：当前工作区/活动汇总切换、最近活跃或运行中会话、标题与摘要、上下文占比、峰谷、账户余额；工作区胶囊可翻页；支持 `sessions=all` 展示全部有标题会话。
 - **定时任务小组件（3×2）**：列出宿主定时任务的状态与下次时间（`ScheduleListService`）。
-- **小组件刷新与后台保活**：`WidgetRefresher` 串行化拉取、签名比较（`WidgetListSignature`），静态内容没变就不触发列表重建；应用在前台时事件流每 15 秒驱动一次，后台交由 `WatchService` 按息屏/网络状态低频刷新；**即使 App 被划掉、进程被系统回收或未开启常驻通知，`WidgetRefreshScheduler` 也会通过 `AlarmManager` 约每分钟兜底刷新一次**（非精确闹钟，Doze 下由系统合并调度；没有小组件实例时自动取消闹钟）。刷新完成时先清 `inFlight` 再画终稿，避免状态残留「刷新中」；没有桌面实例时直接跳过；短暂的 HTTP 502 有重试/宽限，避免闪成「未连接」。
+- **小组件刷新与后台保活**：`WidgetRefresher` 串行化拉取、签名比较（`WidgetListSignature`），静态内容没变就不触发列表重建；`WatchService` 按「App 可见+亮屏 10s / 退后台但亮屏 15s / 息屏 60s」驱动，失败后指数退避（10s 起翻倍封顶 120s），事件流在应用前台实时驱动、退后台由服务低频拉取；**即使 App 被划掉、进程被系统回收或未开启常驻通知，`WidgetRefreshScheduler` 也会用 `AlarmManager.setAndAllowWhileIdle` 约每分钟兜底一次并自续下一发**（Doze 下由系统限频合并；没有小组件实例时自动取消闹钟）。单次拉取 9 秒看门狗，终稿先清 `inFlight` 再绘制，自动状态不再显示「刷新中」；状态查询 OkHttp 强制 `NO_PROXY` 直连，瞬时 502/503/504 原地重试一次再切通道，避免被 VPN 系统代理劫持或闪成「未连接」。电脑端插件 2.1.13 为会话日志读取设置 12 条/24 条预算并启用过期缓存先返回、后台单路补读，多手机、多工作区、历史很长时 `/__dshgo__/widget/state` 也能在数秒内返回。
 
 ### 6. 日志与诊断
 
@@ -186,7 +191,7 @@ dshgo/
 dsh plugin --profile desktop add /path/to/dshgo -w
 ```
 
-或者从 npm 安装 `@xiazhi88/dshgo`。改 `lib/` 或 `client/` 后重启 `dsh web`。
+或者从 npm 安装 `@xiazhi88/dshgo`。改 `lib/` 或 `client/` 后重启 `dsh web`（profile 以 `link:` 指向本地仓库时同样需要重启，Node 对已加载的 ESM 模块不会热替换）。
 
 ### 插件端点
 
@@ -203,7 +208,7 @@ dsh plugin --profile desktop add /path/to/dshgo -w
 
 - 默认监听 `0.0.0.0:3081`；上游端口自动跟随宿主实际端口。
 - 页面注入使用 `data-dshgo-polyfill` 标记防重复；`client/vendor/dsh-web-mobile` 运行时挂载一次。
-- 组件版本以 `package.json` 为准（当前 `2.1.12`）；`dshgo.appVersion` 与 `version.json` 告诉 App 最新版本。
+- 组件版本以 `package.json` 为准（当前 `2.1.13`）；`dshgo.appVersion` 与 `version.json` 告诉 App 最新版本（当前 `5.0.2`）。
 
 ---
 
@@ -266,14 +271,14 @@ cd android
 ./gradlew :app:testDebugUnitTest
 ```
 
-包含页面注入脚本（每次注入必须包含侧边栏隐藏逻辑）、通知去重策略、小组件签名/节流、小组件刷新补跑/超时策略（`WidgetRefreshPolicyTest`）、事件日志裁剪、网络地址处理等测试。
+包含页面注入脚本（每次注入必须包含侧边栏隐藏逻辑）、通知去重策略、小组件签名/节流、小组件刷新补跑/超时/看门狗策略（`WidgetRefreshPolicyTest`）、事件日志裁剪、网络地址处理等测试。插件侧 `test/widget-state.test.mjs` 还覆盖全量会话列表冷构建的日志重读预算（≤24 条）与 `activeSessions` 新鲜度。
 
 ### 真机回归清单（发版前）
 
 1. **隧道**：Clash 等其它 VPN 运行时，Fnh Go 隧道页显示「冲突」，点启用只提示不拉起；停用 Clash 后在隧道页手动启用，日志只有一次 `start requested`；点「停用」后系统 `Vpn` 日志立即 `DISCONNECTED`，等待 ≥60 秒、切网、灭屏亮屏均不自动重建；Fnh Go 隧道运行时启动 Clash，Fnh Go 应让行且之后不抢回。
 2. **侧边栏**：取消固定某面板后刷新/重进会话页首屏即隐藏；再次固定即时恢复；展开/收起 rail 均正确。
 3. **设置与诊断**：三项分段同行、四选项两行；隧道页右上角信息图标进入统一日志页；运行状态、事件日志、崩溃/退出记录、排查说明正常；分享日志调起系统面板；清空需二次确认。
-4. **后台与小组件**：灭屏后进程稳定、无持续拉取；桌面小组件可切换工作区、刷新不闪「未连接」；放入小组件后把 App 划掉/关闭常驻通知，等待 1–2 分钟观察小组件时间戳仍会前进且状态不再停在「刷新中」；重新打开 App、覆盖安装、重启手机后刷新计划自动恢复；全部移除小组件后闹钟取消；通知不重复、清理后能补回。
+4. **后台与小组件**：保持 Clash 等 VPN 开启，桌面小组件可切换工作区、刷新不闪「未连接」、状态时间戳按 10–15 秒前进且不出现「刷新中」残留；把 App 退后台、息屏或划掉/关闭常驻通知后，时间戳仍按约 15–60 秒（系统闹钟兜底时约 1 分钟或 Doze 合并）前进，日志中不再出现 `widget retry ... http 502` 连续失败；重新打开 App、覆盖安装、重启手机后刷新计划自动恢复；全部移除小组件后闹钟取消；通知不重复、清理后能补回。
 5. **升级**：旧版本覆盖安装后签名一致、数据与登录状态保留。
 
 ---
@@ -286,15 +291,15 @@ cd android
    - `version.json`：`version` 与 `notes`
 2. **更新文档**：`CHANGELOG.md` 顶部新增版本条目；`README.md` 更新当前版本与亮点。
 3. **测试与打包**：`node --test test/*.test.mjs`、`:app:testDebugUnitTest`、`:app:assembleRelease`。
-4. **提交并推送**：提交全部改动并打 tag（如 `git tag v5.0.1`），`git push <remote> main` 与 `git push <remote> v5.0.1`。App 更新检查读取 `main` 分支根目录的 `version.json`，所以发版必须同步更新并推送 `main`。
+4. **提交并推送**：提交全部改动并打 tag（如 `git tag v5.0.2`），`git push <remote> main` 与 `git push <remote> v5.0.2`。App 更新检查读取 `main` 分支根目录的 `version.json`，所以发版必须同步更新并推送 `main`。
 5. **创建 GitHub Release**：
 
    ```bash
    cp android/app/build/outputs/apk/release/app-release.apk FnhGo-latest.apk
-   gh release create v5.0.1 \
+   gh release create v5.0.2 \
      FnhGo-latest.apk \
      version.json \
-     --repo BeckChiang/dshgo --title "Fnh Go 5.0.1" --notes-file CHANGELOG-entry.md --latest
+     --repo BeckChiang/dshgo --title "Fnh Go 5.0.2" --notes-file CHANGELOG-entry.md --latest
    ```
 
    资产文件名必须正好是 `FnhGo-latest.apk` 与 `version.json`（`gh` 的 `path#label` 只改显示标签、不会重命名资产）；`https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk` 会自动指向最新正式版。

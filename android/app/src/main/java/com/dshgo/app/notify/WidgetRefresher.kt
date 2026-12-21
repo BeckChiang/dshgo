@@ -14,8 +14,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,24 +37,34 @@ object WidgetRefresher {
     /** 与电脑 /__dshgo__/info 对齐地址时复用同一个客户端（原来每次成功都新建一个）。 */
     private val infoClient by lazy {
         okhttp3.OkHttpClient.Builder()
+            .proxy(java.net.Proxy.NO_PROXY)
+            .connectionPool(okhttp3.ConnectionPool(0, 1, java.util.concurrent.TimeUnit.SECONDS))
             .connectTimeout(1_500, java.util.concurrent.TimeUnit.MILLISECONDS)
             .readTimeout(1_500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .callTimeout(2_000, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
-    /** 同一时刻只允许一个在飞；两次主动刷新至少隔 3s（切工作区是强制刷新，不受限）。 */
-    // 事件流每来一条就会催一次刷新，1 秒的节流等于「一直在飞」——
-    // 底栏于是永远停在「刷新中」（用户 22:19 报的）。小组件不需要秒级新鲜度，
-    // 15 秒一次足够；用户主动点刷新走 force，不受这个限制。
-    private const val MIN_INTERVAL_MS = 15_000L
+    /**
+     * 亮屏时小组件的目标刷新间隔：10 秒。
+     * 旧版后台每 60 秒才拉一次，再叠加宿主 20 秒缓存，桌面经常一分钟以上还是旧数据。
+     */
+    private const val MIN_INTERVAL_MS = 10_000L
+
+    /** 单次网络抓取预算；OkHttp 自身的 callTimeout 是 7 秒，这里留 2 秒给收尾解析。 */
+    private const val FETCH_TIMEOUT_MS = 9_000L
+    private const val MANUAL_FOOTER_TTL_MS = 30_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var inFlight: Job? = null
+    private var watchdogJob: Job? = null
 
     /** 请求被节流/合并时记一笔，本轮结束后补跑一次，避免「最后一次状态变化丢了」。 */
     private var pending = false
     /** 排队中的请求是否来自强制刷新（例如 TUN 刚建立）；失败时也要补跑它。 */
     private var pendingForce = false
+    @Volatile
     private var lastStartAt = 0L
     private var pendingManualTunnel: String? = null
     /** 隧道正在恢复时的迟到重试：等 TUN 起来后再拉，避免一次早到的失败把卡片钉在「未连接」。 */
@@ -138,33 +150,43 @@ object WidgetRefresher {
      * 用户点一下就能判断是「没连上」还是「需要解锁」。
      */
     fun statusText(ctx: android.content.Context? = null): String {
-        // 正在拉取时先说「检查中」：用户点了刷新，界面得马上有反应。
-        // 但只认最近 20s 内的在飞请求 —— 隧道抖动时一次拉取可能拖很久，
-        // 以前这里会永远停在「检查中…」（用户 21:02 报的第二个问题）。
-        if (ctx != null && lastOkAt == 0L) {
+        // 只有「从未拿到过数据」时才在在飞期间说「正在连接…」。
+        // 后台自动轮询是静默的：旧版把每次自动拉取的前 3 秒都写成「刷新中」、
+        // 失败重试期间写成「检查中…」，后台每次 9 秒超时叠 15 秒节奏，
+        // 桌面上看起来就像一直卡在刷新。手动点刷新由 manualFooter 单独反馈阶段与结果。
+        if (ctx != null && (lastOkAt == 0L || lastOutcome == Outcome.Unknown)) {
             val sp = ctx.getSharedPreferences("dshgo_widget", android.content.Context.MODE_PRIVATE)
-            val at = sp.getLong("last_ok_at", 0L)
-            if (at > 0L) {
-                lastOkAt = at
-                lastOkBase = sp.getString("last_ok_base", "") ?: ""
+            if (lastOkAt == 0L) {
+                val at = sp.getLong("last_ok_at", 0L)
+                if (at > 0L) {
+                    lastOkAt = at
+                    lastOkBase = sp.getString("last_ok_base", "") ?: ""
+                }
+            }
+            // 进程被系统回收后内存里的结果会归零；把上次落盘的终态读回来，
+            // 否则桌面会从「更新于 17:xx」闪回「尚未刷新」，看起来像刷新状态丢了。
+            if (lastOutcome == Outcome.Unknown) {
+                when (sp.getString("last_outcome", "")) {
+                    Outcome.Ok.name -> if (lastOkAt > 0L) lastOutcome = Outcome.Ok
+                    Outcome.Locked.name -> lastOutcome = Outcome.Locked
+                    Outcome.Offline.name -> {
+                        lastOutcome = Outcome.Offline
+                        lastError = sp.getString("last_error", "").orEmpty()
+                    }
+                }
             }
         }
         val flying = inFlight?.isActive == true
-        // 「刷新中」只在前 3 秒里说：它是「我刚点了刷新」的反馈，不是常驻状态。
-        val justStarted = flying && System.currentTimeMillis() - lastStartAt < 3_000L
-        val fresh = flying && System.currentTimeMillis() - lastStartAt < 20_000L
+        val connecting = flying && !WidgetRefreshPolicy.isStale(lastStartAt, System.currentTimeMillis())
         val t = if (lastOkAt > 0) {
             java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
                 .format(java.util.Date(lastOkAt))
         } else ""
         // 只有最近一次结果确实成功时才显示「更新于」；最近失败不能拿旧时间戳掩盖。
         if (lastOutcome == Outcome.Ok) {
-            return (if (lastOkAt > 0) "更新于 $t" else "已连接") +
-                (if (justStarted) " · 刷新中" else "")
+            return if (lastOkAt > 0) "更新于 $t" else "已连接"
         }
-        // ★ 不在飞的时候也不要说「连接中…」：这句话会被当成常驻状态，
-        //   用户看到的永远是「连接中」，而不是「到底连上了没有」。
-        //   有结果就报结果，只在刚点刷新那 3 秒里补一句「刷新中」。
+        // 有结果就报结果，常驻状态只描述「上一次结果」，不描述后台正在悄悄做什么。
         val base = when (lastOutcome) {
             Outcome.Ok -> ""
             Outcome.Locked -> "需要解锁"
@@ -172,9 +194,8 @@ object WidgetRefresher {
             Outcome.Offline -> if (lastError.isNotBlank()) "未连接 · $lastError" else "未连接"
             Outcome.Unknown -> "尚未刷新"
         }
-        // 只有「已经连上过」才加「刷新中」：失败状态下再挂一句刷新中，
-        // 用户会以为它还在努力，其实是没连上。
-        val suffix = if (fresh) " · 检查中…" else ""
+        // 失败/锁定时不追加在飞字样：结果就是结果，后台重试成功后时间会自己更新。
+        val suffix = if (lastOutcome == Outcome.Unknown && connecting) " · 正在连接…" else ""
         return (if (lastOkAt > 0) "$base · 上次 $t" else base) + suffix
     }
 
@@ -188,13 +209,20 @@ object WidgetRefresher {
             .apply()
     }
 
-    /** 小组件底部手动刷新结果（20 秒内显示，过期回到常规通道状态）。 */
+    private fun persistOutcome(ctx: Context) {
+        widgetPrefs(ctx).edit()
+            .putString("last_outcome", lastOutcome.name)
+            .putString("last_error", lastError)
+            .apply()
+    }
+
+    /** 小组件底部手动刷新结果（30 秒内显示，过期回到常规通道状态）。 */
     fun manualFooter(ctx: Context): String? {
         val sp = widgetPrefs(ctx)
         val at = sp.getLong("manual_at", 0L)
         val msg = sp.getString("manual_msg", "").orEmpty().trim()
         if (msg.isEmpty() || at <= 0L) return null
-        if (System.currentTimeMillis() - at > 20_000L) return null
+        if (System.currentTimeMillis() - at > MANUAL_FOOTER_TTL_MS) return null
         return msg
     }
 
@@ -222,18 +250,41 @@ object WidgetRefresher {
         return if (started) "隧道重连中" else "隧道待恢复"
     }
 
-    /** 小组件「刷新」按钮：先检查隧道，再强制拉快照，底部持续反馈阶段与结果。 */
-    fun manualRefresh(ctx: Context) {
+    /**
+     * 小组件「刷新」按钮：先检查隧道，再强制拉快照，底部持续反馈阶段与结果。
+     *
+     * 返回的 Job 在整条链（排队补跑也算）真正写出终态后才结束，供 provider 的 goAsync 持住进程——
+     * 旧实现在 onReceive 里 fire-and-forget，进程刚被广播唤起、函数一返回就被系统回收，
+     * 桌面只能一直停在「刷新中 · 正在检查隧道…」。
+     */
+    fun manualRefresh(ctx: Context): Job {
         val app = ctx.applicationContext
         writeManual(app, "刷新中 · 正在检查隧道…")
         DshWidgetProvider.update(app, SessionWatcher.summary.value)
-        scope.launch {
-            val tunnel = runCatching { manualTunnelCheck(app) }.getOrDefault("隧道检查失败")
+        return scope.launch {
+            val tunnel = try {
+                withContext(Dispatchers.IO) { manualTunnelCheck(app) }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (_: Throwable) {
+                "隧道检查失败"
+            }
             writeManual(app, "正在拉取会话 · $tunnel")
             DshWidgetProvider.update(app, SessionWatcher.summary.value)
-            refresh(app, force = true, manualTunnel = tunnel)
+            var job: Job? = refresh(app, force = true, manualTunnel = tunnel)
+                ?: synchronized(this@WidgetRefresher) { inFlight }
+            // 本轮结束后若还有排队补跑，refresh 的收尾会先挂上新 Job；一路 join 到没有在飞为止。
+            var guard = 0
+            while (job != null && guard++ < 8) {
+                job.join()
+                val next = synchronized(this@WidgetRefresher) { inFlight }
+                job = if (next != null && next !== job) next else null
+            }
         }
     }
+
+    /** 当前是否有在飞请求；供 provider 的 goAsync 等待（refresh 返回 null 表示已排队到它上面）。 */
+    fun activeJob(): Job? = synchronized(this) { inFlight?.takeIf { it.isActive } }
 
     /**
      * 把底层异常压成一句人话。
@@ -360,6 +411,7 @@ object WidgetRefresher {
                 timedOutJob = inFlight
                 // 看门狗超时：连同排队状态一起清干净，别让下一轮再被幽灵 pending 牵着走。
                 inFlight = null
+                watchdogJob = null
                 pending = false
                 pendingForce = false
                 timedOutManual = pendingManualTunnel
@@ -371,6 +423,7 @@ object WidgetRefresher {
             lastOutcome = Outcome.Offline
             lastError = "超时"
             failStreak = minOf(failStreak + 1, 4)
+            persistOutcome(app)
             if (timedOutManual != null) {
                 writeManual(app, "刷新超时 · $timedOutManual")
             }
@@ -411,19 +464,21 @@ object WidgetRefresher {
         if (WidgetDevice.url(app).isBlank()) {
             lastOutcome = Outcome.Offline
             lastError = "未配置地址"
+            persistOutcome(app)
             EventLog.event(app, "widget", "no-url")
             if (manualTunnel != null) {
                 writeManual(app, "刷新失败 · 未配置地址 · $manualTunnel")
-                DshWidgetProvider.update(app, SessionWatcher.summary.value)
             }
+            DshWidgetProvider.update(app, SessionWatcher.summary.value)
+            ScheduleWidgetProvider.update(app)
             return null
         }
         synchronized(this) {
             val now = System.currentTimeMillis()
-            // 失败后指数退避：15s → 30s → 60s → 120s 封顶。
+            // 失败后指数退避：10s → 20s → 40s → 80s → 120s 封顶。
             // 以前失败也是「立刻补跑」，一轮要等两个 5 秒超时，日志里几乎每 5 秒一条 try，
             // 手机一直发热耗电，卡片却始终「未连接」。
-            val gap = if (failStreak == 0) MIN_INTERVAL_MS else minOf(MIN_INTERVAL_MS shl minOf(failStreak, 3), 120_000L)
+            val gap = if (failStreak == 0) MIN_INTERVAL_MS else minOf(MIN_INTERVAL_MS shl minOf(failStreak, 4), 120_000L)
             val flying = inFlight?.isActive == true
             if (flying || (now - lastStartAt < gap && !force)) {
                 // 丢掉请求就等于丢掉一次状态变化（用户看到「在跑 1 个」但行还是旧的）。
@@ -435,10 +490,9 @@ object WidgetRefresher {
                 } else if (manualTunnel != null) {
                     // 极端情况下上次刚启动不足 15s 但 force 已跳过节流，这里不会走到。
                     writeManual(app, "刷新过于频繁 · $manualTunnel")
+                    DshWidgetProvider.update(app, SessionWatcher.summary.value)
+                    ScheduleWidgetProvider.update(app)
                 }
-                // 只有真的在飞时才重绘（statusText 会从「检查中」变「超时」）；
-                // 平时被节流的那一拍内容没变，不再白读缓存、白推一次小组件。
-                if (flying) DshWidgetProvider.update(app, SessionWatcher.summary.value)
                 return null
             }
             pendingForce = false
@@ -446,113 +500,156 @@ object WidgetRefresher {
             // LAZY：先把 job 引用写进 inFlight 再启动，避免协程抢跑完成后
             // finally/收尾看到的还是旧引用或 null。
             val job = scope.launch(start = CoroutineStart.LAZY) {
-                when (val r = WidgetStateClient.fetch(app)) {
-                    is WidgetStateClient.Result.Ok -> {
-                        WidgetStateStore.save(app, r.raw)
-                        lastState = runCatching { com.dshgo.app.data.WidgetState.parse(org.json.JSONObject(r.raw)) }.getOrNull()
-                        lastState?.let { _state.value = it }
-                        lastOutcome = Outcome.Ok
-                        failStreak = 0
-                        tunnelRetryCount = 0
-                        runCatching { tunnelRetryJob?.cancel() }
-                        tunnelRetryJob = null
-                        lastError = ""
-                        lastOkBase = r.base
-                        lastOkAt = System.currentTimeMillis()
-                        // ★ 完成通知的唯一权威来源：这份快照覆盖全部工作区，
-                        //   还带每条会话自己的「待完成」。session/list 只看得到当前
-                        //   工作区，另一个工作区的会话跑完就永远不报（bug 2/3）。
-                        lastState?.let { st -> runCatching { SessionWatcher.onSnapshot(st) } }
-                        // ★ 小组件自己顺手把地址对齐一次。
-                        //   以前只有 App 打开过才会 reconcile：局域网地址过期 + 隧道没起时，
-                        //   桌面上的小组件只能一直报超时，等用户想起来打开 App 才恢复。
-                        runCatching { syncAddressesFromPc(app, r.base) }
-                        // 落盘：进程被回收后小组件还开着，底栏不能退化成「尚未刷新」。
-                        app.getSharedPreferences("dshgo_widget", android.content.Context.MODE_PRIVATE)
-                            .edit()
-                            .putLong("last_ok_at", lastOkAt)
-                            .putString("last_ok_base", lastOkBase)
-                            .apply()
+                val me = coroutineContext[Job]
+                var fetchCompleted = false
+                try {
+                    // 整个抓取（连接 + TLS + 读 body + 解析）加一层协程硬超时；
+                    // OkHttp 的 callTimeout 之外再兜底，任何一层卡住都不会占着 inFlight 不放。
+                    val result = withTimeoutOrNull(FETCH_TIMEOUT_MS) {
+                        // 不带 fresh=1：强制绕过宿主的会话摘要缓存会让服务端重放全部会话日志，
+                        // 冷缓存时反而把请求拖到超时。宿主响应缓存已缩到 4 秒，常规拉取就够新。
+                        WidgetStateClient.fetch(app)
                     }
-                    WidgetStateClient.Result.Locked -> {
-                        lastOutcome = Outcome.Locked
-                        lastError = "需要解锁"
-                        failStreak = minOf(failStreak + 1, 4)
-                    }
-                    is WidgetStateClient.Result.Failed -> {
-                        // 失败不删缓存：上一次的数据比「未连接」有用得多。
-                        lastError = shortReason(r.message)
-                        failStreak = minOf(failStreak + 1, 4)
-                        // 刚成功过就遇到一次失败（典型是电脑重启上游/代理短暂 502）：
-                        // 先保持「已连接」最多 45 秒，由后续刷新确认；持续失败才切成未连接。
-                        // 否则一次网关抖动就会让小组件和通知标题闪成「未连接 · HTTP 502」。
-                        val justSucceeded = lastOutcome == Outcome.Ok &&
-                            System.currentTimeMillis() - lastOkAt < 45_000L
-                        if (!justSucceeded) {
+                    fetchCompleted = true
+                    when (result) {
+                        null -> {
                             lastOutcome = Outcome.Offline
-                            // 所有候选都连不上：电脑可能换了网段（DHCP 续租、路由器重启）。
-                            // 扫本网段找 3081（仅 Wi-Fi，内部 60 s 节流，最坏 3 s）。
-                            runCatching { com.dshgo.app.data.NetScan.scanIfDue(app) }
-                            scheduleTunnelRetry(app)
+                            lastError = "超时"
+                            failStreak = minOf(failStreak + 1, 4)
+                            persistOutcome(app)
+                            EventLog.event(app, "widget", "timeout after ${FETCH_TIMEOUT_MS}ms")
+                        }
+                        is WidgetStateClient.Result.Ok -> {
+                            WidgetStateStore.save(app, result.raw)
+                            lastState = runCatching { com.dshgo.app.data.WidgetState.parse(org.json.JSONObject(result.raw)) }.getOrNull()
+                            lastState?.let { _state.value = it }
+                            lastOutcome = Outcome.Ok
+                            failStreak = 0
+                            tunnelRetryCount = 0
+                            runCatching { tunnelRetryJob?.cancel() }
+                            tunnelRetryJob = null
+                            lastError = ""
+                            lastOkBase = result.base
+                            lastOkAt = System.currentTimeMillis()
+                            // ★ 完成通知的唯一权威来源：这份快照覆盖全部工作区，
+                            //   还带每条会话自己的「待完成」。session/list 只看得到当前
+                            //   工作区，另一个工作区的会话跑完就永远不报（bug 2/3）。
+                            lastState?.let { st -> runCatching { SessionWatcher.onSnapshot(st) } }
+                            // ★ 小组件自己顺手把地址对齐一次。
+                            runCatching { syncAddressesFromPc(app, result.base) }
+                            app.getSharedPreferences("dshgo_widget", android.content.Context.MODE_PRIVATE)
+                                .edit()
+                                .putLong("last_ok_at", lastOkAt)
+                                .putString("last_ok_base", lastOkBase)
+                                .apply()
+                            persistOutcome(app)
+                        }
+                        WidgetStateClient.Result.Locked -> {
+                            lastOutcome = Outcome.Locked
+                            lastError = "需要解锁"
+                            failStreak = minOf(failStreak + 1, 4)
+                            persistOutcome(app)
+                        }
+                        is WidgetStateClient.Result.Failed -> {
+                            // 失败不删缓存：上一次的数据比「未连接」有用得多。
+                            lastError = shortReason(result.message)
+                            failStreak = minOf(failStreak + 1, 4)
+                            // 刚成功过就遇到一次失败（典型是上游/代理短暂 502）：
+                            // 先保持「已连接」最多 45 秒，由后续刷新确认；持续失败才切成未连接。
+                            val justSucceeded = lastOutcome == Outcome.Ok &&
+                                System.currentTimeMillis() - lastOkAt < 45_000L
+                            if (!justSucceeded) {
+                                lastOutcome = Outcome.Offline
+                                // 所有候选都连不上：电脑可能换了网段（DHCP 续租、路由器重启）。
+                                runCatching { com.dshgo.app.data.NetScan.scanIfDue(app) }
+                                scheduleTunnelRetry(app)
+                            }
+                            persistOutcome(app)
                         }
                     }
-                }
-                // ★ 先结束在飞状态，再重绘/写结果。
-                //   statusText 依据 inFlight 决定是否追加「刷新中」；如果先把 inFlight 清掉
-                //   再 updateAppWidget，终稿才会是「更新于 HH:mm」而不是「更新于 HH:mm · 刷新中」。
-                //   之前是在 inFlight 仍指向当前协程时重绘，终稿带着「刷新中」，
-                //   而后台没有下一拍就重绘 → 桌面一直卡在「刷新中」，用户 17:38 报的。
-                val me = coroutineContext[Job]
-                val follow = synchronized(this@WidgetRefresher) {
-                    // 超时时 tick 已经把 inFlight 置空并接管了结果，这里别再覆盖。
-                    if (inFlight !== me) return@launch
-                    inFlight = null
-                    val hadPending = pending
-                    val hadForce = pendingForce
-                    val hadManual = pendingManualTunnel
-                    pending = false
-                    pendingForce = false
-                    pendingManualTunnel = null
-                    WidgetRefreshPolicy.followUp(lastOutcome, hadPending, hadForce, hadManual)
-                }
-                // 无论成败都重绘：成功换新数据，失败退回缓存/降级文案。
-                EventLog.event(
-                    app,
-                    "widget",
-                    "done $lastOutcome streak=$failStreak err=${lastError.take(30)} base=${lastOkBase.take(40)}",
-                )
-                DshWidgetProvider.update(app, SessionWatcher.summary.value)
-                ScheduleWidgetProvider.update(app)
-                // 若已有更新的手动刷新排在下一轮，别用本轮结果盖掉它的「正在拉取」。
-                val deferManualToFollowUp = follow is WidgetRefreshPolicy.FollowUp.Rerun &&
-                    follow.manualTunnel != null
-                if (manualTunnel != null && !deferManualToFollowUp) {
-                    val finalText = when (lastOutcome) {
-                        Outcome.Ok -> "已刷新 · $manualTunnel"
-                        Outcome.Locked -> "需要解锁 · $manualTunnel"
-                        else -> "刷新失败 · $manualTunnel"
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (t: Throwable) {
+                    if (!fetchCompleted) {
+                        lastOutcome = Outcome.Offline
+                        lastError = shortReason(t.message ?: t.javaClass.simpleName)
+                        failStreak = minOf(failStreak + 1, 4)
+                        persistOutcome(app)
                     }
-                    writeManual(app, finalText)
-                    DshWidgetProvider.update(app, SessionWatcher.summary.value)
-                    ScheduleWidgetProvider.update(app)
-                }
-                // 补跑一次：这一轮拿到的可能是变化之前的状态。
-                // 上一版在 inFlight 协程内部直接调 refresh，此时 inFlight?.isActive 还是 true，
-                // 新请求又被当成 pending 排队 —— 永远补不上。现在 inFlight 已先置空，能正常开跑。
-                // 失败时只有被强制排队的请求（如 TUN 刚建立）才补跑一次；
-                // 普通事件流触发的请求失败后不追着自己跑，避免死循环。
-                when (follow) {
-                    is WidgetRefreshPolicy.FollowUp.None -> Unit
-                    is WidgetRefreshPolicy.FollowUp.Failed -> {
-                        writeManual(app, "刷新失败 · ${follow.manualTunnel}")
+                    EventLog.event(app, "widget", "exc ${lastError.take(60)}")
+                } finally {
+                    // ★ 先结束在飞状态（并停掉看门狗、消费 pending），再重绘/写终稿。
+                    //   tick 依据 inFlight 判断看门狗归属；终稿必须在 inFlight 已清空后写。
+                    //   若超时看门狗已接管（inFlight !== me），只退出，不覆盖 tick 写下的终态。
+                    val owned = synchronized(this@WidgetRefresher) {
+                        if (inFlight === me) {
+                            inFlight = null
+                            watchdogJob?.cancel()
+                            watchdogJob = null
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    if (owned) {
+                        runCatching { WidgetRefreshScheduler.cancelWatchdog(app) }
+                        if (!isActive) {
+                            // 协程被外部取消（正常超时由 tick 接管，不会走到这里）
+                            lastOutcome = Outcome.Offline
+                            lastError = "已取消"
+                            persistOutcome(app)
+                        }
+                        val follow = synchronized(this@WidgetRefresher) {
+                            val hadPending = pending
+                            val hadForce = pendingForce
+                            val hadManual = pendingManualTunnel
+                            pending = false
+                            pendingForce = false
+                            pendingManualTunnel = null
+                            WidgetRefreshPolicy.followUp(lastOutcome, hadPending, hadForce, hadManual)
+                        }
+                        EventLog.event(
+                            app,
+                            "widget",
+                            "done $lastOutcome streak=$failStreak err=${lastError.take(30)} base=${lastOkBase.take(40)}",
+                        )
                         DshWidgetProvider.update(app, SessionWatcher.summary.value)
-                    }
-                    is WidgetRefreshPolicy.FollowUp.Rerun -> {
-                        refresh(app, force = follow.force, manualTunnel = follow.manualTunnel)
+                        ScheduleWidgetProvider.update(app)
+                        // 若已有更新的手动刷新排在下一轮，别用本轮结果盖掉它的「正在拉取」。
+                        val deferManualToFollowUp = follow is WidgetRefreshPolicy.FollowUp.Rerun &&
+                            follow.manualTunnel != null
+                        if (manualTunnel != null && !deferManualToFollowUp) {
+                            val finalText = when (lastOutcome) {
+                                Outcome.Ok -> "已刷新 · $manualTunnel"
+                                Outcome.Locked -> "需要解锁 · $manualTunnel"
+                                else -> "刷新失败 · $manualTunnel"
+                            }
+                            writeManual(app, finalText)
+                            DshWidgetProvider.update(app, SessionWatcher.summary.value)
+                            ScheduleWidgetProvider.update(app)
+                        }
+                        when (follow) {
+                            is WidgetRefreshPolicy.FollowUp.None -> Unit
+                            is WidgetRefreshPolicy.FollowUp.Failed -> {
+                                writeManual(app, "刷新失败 · ${follow.manualTunnel}")
+                                DshWidgetProvider.update(app, SessionWatcher.summary.value)
+                                ScheduleWidgetProvider.update(app)
+                            }
+                            is WidgetRefreshPolicy.FollowUp.Rerun -> {
+                                refresh(app, force = follow.force, manualTunnel = follow.manualTunnel)
+                            }
+                        }
                     }
                 }
             }
             inFlight = job
+            watchdogJob?.cancel()
+            // 进程内的看门狗：哪怕 AlarmManager 被厂商拦了，也能在预算耗尽后收掉卡死的在飞请求。
+            watchdogJob = scope.launch {
+                delay(WidgetRefreshPolicy.FLIGHT_TIMEOUT_MS + 250L)
+                tick(app)
+            }
+            runCatching { WidgetRefreshScheduler.armWatchdog(app) }
             job.start()
             return job
         }

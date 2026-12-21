@@ -49,8 +49,12 @@ class WidgetRefreshPolicyTest {
 
     @Test
     fun `看门狗只在超过上限且已开始后判定超时`() {
+        assertEquals(9_000L, WidgetRefreshPolicy.FLIGHT_TIMEOUT_MS)
         assertFalse(WidgetRefreshPolicy.isStale(0L, 1_000_000L))
-        assertFalse(WidgetRefreshPolicy.isStale(100_000L, 120_000L))
-        assertTrue(WidgetRefreshPolicy.isStale(100_000L, 120_001L))
+        assertFalse(WidgetRefreshPolicy.isStale(100_000L, 109_000L))
+        assertTrue(WidgetRefreshPolicy.isStale(100_000L, 109_001L))
+        // 调用方仍可显式传更长的上限（例如调度层的兜底看门狗）
+        assertFalse(WidgetRefreshPolicy.isStale(100_000L, 120_000L, timeoutMs = 30_000L))
+        assertTrue(WidgetRefreshPolicy.isStale(100_000L, 130_001L, timeoutMs = 30_000L))
     }
 }

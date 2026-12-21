@@ -172,3 +172,28 @@ test('activeSessions 汇总最近一小时有活动的会话，跨工作区且�
   const fresh = await buildWidgetState(svc, { sessionLimit: 1, fresh: true });
   assert.equal(fresh.activeSessions.find((s) => s.id === 'b-1').summary, '完成后的新答案', 'fresh 必须绕过缓存拿最新摘要');
 });
+
+test('allSessions 冷构建完整读取日志的会话数有上限，不随历史总数膨胀', async () => {
+  // 以前全量列表会给前 64 条逐一重放整份日志；工作区历史一长，首次构建就超过手机 7 秒请求超时。
+  const records = Array.from({ length: 60 }, (_, i) => record(`budget-${i}`, `会话 ${i}`));
+  const svc = services(records);
+  let reads = 0;
+  const old = Date.now() - 2 * 60 * 60 * 1000;
+  svc.sessionQuery.observeSession = async (id) => {
+    reads += 1;
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    return {
+      projections: { values: {} },
+      events: [{
+        type: 'assistant/message',
+        time: old,
+        data: { message: { content: [{ type: 'text', text: `摘要：${id}` }] } },
+      }],
+      dispose() {},
+    };
+  };
+  const state = await buildWidgetState(svc, { sessionLimit: 5, allSessions: true, fresh: true });
+  assert.equal(state.workspaces[0].sessions.length, 60, '列表本身仍然返回全部会话');
+  assert.ok(reads <= 24, `单次构建最多完整读 24 条日志，实际 ${reads}`);
+  assert.ok(state.workspaces[0].sessions[0].summary !== null, '排在前面的会话仍带完整摘要');
+});

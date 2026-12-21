@@ -86,23 +86,31 @@ class DshWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onReceive(ctx: Context, intent: Intent) {
-        // 周期兜底：系统到点唤醒本进程，此时 App 可能没有任何 Activity / 前台服务。
-        if (intent.action == WidgetRefreshScheduler.ACTION_PERIODIC_REFRESH) {
-            WidgetRefreshScheduler.ensureScheduled(ctx)
+        // 周期兜底 / 看门狗：系统到点唤醒本进程，此时 App 可能没有任何 Activity / 前台服务。
+        if (intent.action == WidgetRefreshScheduler.ACTION_PERIODIC_REFRESH ||
+            intent.action == WidgetRefreshScheduler.ACTION_WATCHDOG_REFRESH
+        ) {
+            val periodic = intent.action == WidgetRefreshScheduler.ACTION_PERIODIC_REFRESH
+            if (periodic) WidgetRefreshScheduler.ensureScheduled(ctx)
             val app = ctx.applicationContext
+            // 广播返回后系统随时可能回收进程：必须 goAsync 持住，直到本轮（含补跑）收尾。
             val pending = goAsync()
-            val job = WidgetRefresher.refresh(app)
-            if (job == null) {
-                runCatching { pending.finish() }
-            } else {
-                periodicScope.launch {
-                    try {
-                        // goAsync 的广播执行窗口有限：等本轮结束（通常局域网 <1s），
-                        // 慢网最多等 8s，之后放行系统，避免 ANR。
-                        withTimeoutOrNull(8_000L) { job.join() }
-                    } finally {
-                        runCatching { pending.finish() }
+            periodicScope.launch {
+                try {
+                    // 先清理超过看门狗预算仍未结束的在飞请求：看门狗到点就是来收它的，
+                    // 周期闹钟到点时也顺手兜一层，避免任何原因下永久占锁。
+                    runCatching { WidgetRefresher.tick(app) }
+                    val job = WidgetRefresher.refresh(app, force = !periodic)
+                        ?: WidgetRefresher.activeJob()
+                    job?.let {
+                        // 周期任务等 8 秒、看门狗最多等 12 秒（抓取自身 9 秒预算），
+                        // 之后放行系统避免 ANR；后续补跑由 AlarmManager 的下一拍接手。
+                        withTimeoutOrNull(if (periodic) 8_000L else 12_000L) { it.join() }
                     }
+                } catch (_: Throwable) {
+                    // 广播回调绝不能让异常逃逸
+                } finally {
+                    runCatching { pending.finish() }
                 }
             }
             return
@@ -120,7 +128,17 @@ class DshWidgetProvider : AppWidgetProvider() {
         // 点右上角刷新：先显示检查中，检查/拉起隧道后再强制拉新数据，结果写在底部。
         if (intent.action == ACTION_REFRESH) {
             Toast.makeText(ctx, "正在检查隧道并刷新…", Toast.LENGTH_SHORT).show()
-            WidgetRefresher.manualRefresh(ctx)
+            val pending = goAsync()
+            val job = WidgetRefresher.manualRefresh(ctx)
+            periodicScope.launch {
+                try {
+                    // 隧道检查最多 3.8 秒 + 抓取最多 9 秒 + 可能的补跑：30 秒足够，
+                    // 且远低于广播 ANR 上限；期间进程不会因调用栈返回而被回收。
+                    withTimeoutOrNull(30_000L) { job.join() }
+                } finally {
+                    runCatching { pending.finish() }
+                }
+            }
             return
         }
         // 翻页：会话页 ↔ 工作区页。点鲸鱼或「返回」都走这里。

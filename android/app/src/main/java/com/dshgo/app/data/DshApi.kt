@@ -47,6 +47,8 @@ class DshApi(private val baseUrlProvider: () -> String) {
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(WebViewCookies)
+        // 电脑端局域网/Tailscale 直连，绕过 Clash 等系统 HTTP 代理（否则易被拦成 502）
+        .proxy(java.net.Proxy.NO_PROXY)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)   // 保活，防 NAT 静默断链

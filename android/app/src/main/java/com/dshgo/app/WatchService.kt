@@ -109,32 +109,27 @@ class WatchService : Service() {
 
         val power = getSystemService(android.os.PowerManager::class.java)
         scope.launch {
-            var tick = 0
             while (isActive) {
-                // 性能优化：只在 App 真正处于前台且亮屏时才 15s 一拍。
-                // 退到后台/息屏后看门狗降到 60s 一拍（刷新小组件亮屏 60s、息屏 120s）；
-                // 通知与事件流不依赖这个循环，WS 照常实时收事件，不会漏通知。
+                // 用「App 是否可见 + 屏幕是否点亮」分档决定节拍：
+                // - 前台亮屏 10s 一拍，与小组件刷新间隔对齐，桌面近实时；
+                // - 退到后台但亮屏（桌面正看着小组件）15s 一拍，不再每 4 拍才刷一次；
+                // - 息屏 60s 一拍（降频但仍在拉），通知与事件流不依赖这个循环，WS 照常实时收事件。
                 val visible = SessionWatcher.appForeground
                 val interactive = runCatching { power?.isInteractive ?: true }.getOrDefault(true)
                 val foregroundNow = visible && interactive
-                delay(if (foregroundNow) 15_000L else 60_000L)
+                delay(when {
+                    foregroundNow -> 10_000L
+                    interactive -> 15_000L
+                    else -> 60_000L
+                })
                 // bug 4：登录过隧道但 TUN 不见了 → 自己拉起来（60 s 节流）。
                 runCatching { TsTunnel.autostart(this@WatchService) }
                 runCatching { TsTunnel.ensureTunnel(this@WatchService) }
-                tick++
                 // 常驻通知可能被「清除全部」或系统清理掉，但服务还活着 —— 补回去。
                 runCatching { reassertForeground() }
                 runCatching { WidgetRefresher.tick(this@WatchService) }
-                if (foregroundNow) {
-                    if (tick % 4 == 0) {
-                        runCatching { WidgetRefresher.refresh(this@WatchService) }
-                    }
-                } else {
-                    // 息屏时没人看小组件，再省一半网络唤醒（60s 一拍 → 每 2 拍刷新一次）。
-                    if (interactive || tick % 2 == 0) {
-                        runCatching { WidgetRefresher.refresh(this@WatchService) }
-                    }
-                }
+                // 节流、退避、合并排队都在 WidgetRefresher 内部统一处理。
+                runCatching { WidgetRefresher.refresh(this@WatchService) }
             }
         }
     }

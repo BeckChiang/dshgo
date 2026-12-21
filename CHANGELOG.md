@@ -1,5 +1,36 @@
 # 更新记录
 
+## App 5.0.2 — 2026-12-21（小组件后台刷新与偶发 502 修复）
+
+修复 5.0.1 之后仍出现的反馈：「小组件一直卡在刷新」「App 不在后台就无法正常刷新」「偶尔显示 502，似乎要 App 刚好在前台才正常」。versionCode `136`，插件同步升级到 `2.1.13`（需重启 `dsh web` 生效）。
+
+### 根因
+- **电脑端聚合构建太重，App 进后台后更容易超时**：`allSessions` 冷构建会对前 64 条会话逐一完整重放日志，`activeSessions` 补扫又单独重读同一批会话且不受预算约束；缓存过期时仍阻塞式重读，且响应缓存 20 秒比手机拉取周期还长。工作区/历史一多，单次 `/__dshgo__/widget/state` 构建可被拖到超过手机看门狗；App 在前台时靠高频重试或有旧缓存偶尔成功，退后台后请求堆积、更容易表现为超时或 502。
+- **系统 HTTP 代理劫持了本机直连**：App 访问电脑端端点的 OkHttp 客户端未显式禁用代理，Clash 等 VPN 开启时会走系统 HTTP 代理，对 `192.168.x.x` / `100.x` / `127.0.0.1` 的请求被代理拒绝或转发失败，返回 HTTP 502。
+- **后台节拍与状态机不合理**：`WatchService` 旧逻辑前台每 4 拍（60 秒）才刷新一次、后台亮屏每 2 拍（120 秒）才刷新一次；自动状态文字在拉取/检查期间追加「刷新中 / 检查中…」，失败后也不会在终稿里清除；看门狗 20 秒偏长。
+
+### 修复
+- **App 侧统一绕过系统代理**：`WidgetStateClient`、`WidgetRefresher` 的 info 客户端、`DshApi`、`UnlockClient`、`ConnectionProbe`、`AddressPicker`、`MainActivity` 的 WebView 抓取客户端全部设置 `Proxy.NO_PROXY`，局域网/Tailscale 直连不再被 VPN 的 HTTP 代理干扰；状态拉取命中 502/503/504 时同一地址等待 350ms 重试一次，仍失败再切下一通道。
+- **刷新生命周期收口**：`WidgetRefreshPolicy.FLIGHT_TIMEOUT_MS` 20s → 9s；`WidgetRefresher` 失败后按 10s、20s、40s、80s、120s 指数退避并取消无效补跑；自动状态文案只在首次未知状态且看门狗未超时时短暂显示「正在连接…」，失败/锁定终稿回写真实状态与「上次 HH:mm」；手动刷新终态保留 30 秒；保持/隧道迟到重试策略不变。
+- **后台刷新更及时**：`WatchService` 改为「App 可见且亮屏 10s / 退后台但亮屏 15s / 息屏 60s」节拍，统一由 `WidgetRefresher` 做并发合并、节流与退避；`WidgetRefreshScheduler` 改为 `AlarmManager.setAndAllowWhileIdle` 每约 1 分钟触发一次并由周期广播自续下一发，App 被划掉、进程被回收或常驻通知关闭时仍由系统兜底（Doze 下受系统限速）。
+- **电脑端插件省电降负载（`2.1.13`）**：
+  - 工作区展示只对前 12 条会话做完整日志读取，`allSessions` 全量列表仍返回所有会话但其余走轻量/缓存路径；
+  - 每次构建所有重读共享 24 条硬预算（含 `activeSessions` 冷启动补扫与 `fresh=1` 强刷），超出预算的会话进入单并发后台预热队列，不阻塞本次响应；
+  - 活跃会话指标过期时先返回旧缓存、由后台串行补读（`stale-while-revalidate`），读取失败静默并在后续轮询重试；
+  - `/__dshgo__/widget/state` 响应缓存由 20 秒缩短到 4 秒，并发请求仍共享同一次构建。
+
+### 验证
+- 插件测试 `node --test test/*.test.mjs`：**41 项全部通过**（新增「allSessions 冷构建完整读日志 ≤24 条」预算用例）。
+- Android 单元测试 `:app:testDebugUnitTest`：**16 个测试类、91 项全部通过**，0 失败 0 错误（看门狗断言更新为 9 秒并验证可显式传入更长上限）。
+- Release 构建 `:app:assembleRelease` 成功：`com.beck.dshgo`、versionCode `136` / versionName `5.0.2`、minSdk 26 / targetSdk 35；APK 11,993,917 字节（约 11.44 MB），签名证书 SHA-256 `123c5b5acb05fbcb65f7205dc886e896e7f0d41edb8532d2db0e7482ec118f48`，APK SHA-256 `9d3c73d0e9cbc0828690ad8f0e7cf70a6367c8165f79b3710ae004bc41f13a0f`（与 5.0.1 同一签名证书，可覆盖安装）。
+- **未完成真机回归**：发版时 `adb devices` 无已连接设备，本轮未在手机上安装 5.0.2 验证小组件后台刷新与 502 修复；设备恢复后请按 README 回归清单第 4 条确认，并重启正在运行的 `dsh web` 以加载插件 `2.1.13`。
+
+## 2.1.13 — 2026-12-21（小组件状态端后台性能优化）
+
+- `lib/widget-state.mjs`：会话日志完整重读从「前 64 条」收紧为前 12 条，并新增单次构建 24 条共享预算（`HEAVY_CANDIDATES` / `HEAVY_BUDGET`）；预算外及过期的活跃指标先返回缓存，由单并发后台队列 `warmSessionMetrics` 串行补读；`/__dshgo__/widget/state` 缓存 TTL 20s → 4s，仍按 `limit/all/fresh` 合并并发。
+- 修复 `sessionMetrics` 可在后台队列里复用的服务参数解构；`activeSessions` 冷启动补扫计入同一预算，`fresh=1` 仍严格重读但受预算保护。
+- 配套 App **5.0.2**；插件为本地 `link:` 安装时改完 `lib/` 必须重启 `dsh web` 才会生效。
+
 ## App 5.0.1 — 2026-12-21（小组件刷新卡死与后台失联修复）
 
 修复 5.0.0 用户反馈：「桌面小组件一直卡在刷新，且 App 不在后台时似乎完全不再刷新」。versionCode `135`，插件版本保持 `2.1.12`。

@@ -9,7 +9,7 @@ package com.dshgo.app.notify
 object WidgetRefreshPolicy {
 
     /** 单次拉取的看门狗上限：超过这个时间还没结束就取消并写「超时」终态。 */
-    const val FLIGHT_TIMEOUT_MS = 20_000L
+    const val FLIGHT_TIMEOUT_MS = 9_000L
 
     /** 是否存在需要在本轮结束后处理的排队请求，以及该怎么处理。 */
     sealed class FollowUp {

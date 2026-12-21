@@ -42,6 +42,7 @@ object ConnectionProbe {
 
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .proxy(java.net.Proxy.NO_PROXY)
             .connectTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .readTimeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
             .build()

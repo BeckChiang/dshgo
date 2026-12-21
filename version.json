@@ -1,6 +1,6 @@
 {
-  "version": "5.0.1",
+  "version": "5.0.2",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "Fnh Go 5.0.1：修复桌面小组件刷新结束后仍一直显示「刷新中」/卡住不更新的问题；App 不在后台、进程被回收或未开启常驻通知时，小组件也会由系统闹钟约每分钟自动刷新；重新打开 App、覆盖安装或重启后自动恢复刷新计划。"
+  "notes": "Fnh Go 5.0.2：桌面小组件与电脑端插件协同优化。App 侧全局绕过系统 HTTP 代理直连局域网/Tailscale，瞬时 502/503/504 原地重试，失败后指数退避；后台亮屏约 15 秒、息屏约 60 秒刷新并由系统闹钟兜底，不再卡在「刷新中」。插件 2.1.13 为会话日志重读设 12 条/24 条预算、过期缓存先返回后台再补、响应缓存缩短到 4 秒，构建不再越用越慢。"
 }

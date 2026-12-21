@@ -7,15 +7,21 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import android.webkit.CookieManager
 import com.dshgo.app.Prefs
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * 小组件数据端点客户端。
@@ -37,20 +43,26 @@ object WidgetStateClient {
     private const val SESSIONS_QUERY = "sessions=all"
 
     /**
-     * 小组件场景要能等到慢的那一次：宿主侧小组件端点要按会话逐条读投影，
-     * 实测一次 7~18 秒（二十条会话）。读超时压到 5 秒时，手机端永远只见 timeout，
-     * 于是桌面小组件一直显示「未连接」—— 明明网络是通的。
+     * 后台刷新的硬预算：整次调用 7 秒必须给结果，绝不能拖住小组件广播或让「检查中」常驻。
      *
-     * 所以连接仍要快失败（5 秒够局域网/隧道握手），读和整次调用放宽到十几秒以上；
-     * 服务端也在并行化 + 加缓存，正常情况下秒回，放宽只是给「首次构建」留余量。
+     * 两个关键点：
+     * 1. 禁止复用 keep-alive 连接（maxIdleConnections = 0）。Node 宿主默认约 5 秒就关掉空闲连接，
+     *    而桌面小组件 10~60 秒才拉一次，复用池里的旧连接正好撞上「unexpected end of stream」；
+     *    前台 WebView 因为一直在收发所以看着正常，后台定时刷新却每次新建/复用死连接失败。
+     * 2. 打开 retryOnConnectionFailure：网络刚切换、连接被对端重置时 OkHttp 自己换一条新连接重试。
+     *    宿主端已并行化并有短缓存，正常响应是亚秒级；偶发首次构建超时会在下一拍命中缓存。
      */
     private val client: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cookieJar(WebViewCookies)
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .callTimeout(45, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(false)
+            // 小组件直连电脑的局域网/Tailscale 地址，绝不走系统 HTTP 代理：
+            // Clash 等 VPN 打开「系统代理/HTTP 代理」时，代理会接管 192.168.x/100.x 请求并回 502。
+            .proxy(java.net.Proxy.NO_PROXY)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .connectTimeout(2, TimeUnit.SECONDS)
+            .readTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(7, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .build()
     }
 
@@ -81,12 +93,11 @@ object WidgetStateClient {
         // 通道独立检查：小组件不等 App 的当前入口，自己按 TCP 可达性排一遍。
         // 用户在 App 里「明明连着」，小组件却因为挑了另一条（比如在外网挑局域网）
         // 报「未连接」—— 这是最常被吐槽的那个不一致。
-        val preferred = WidgetDevice.candidates(ctx)
-        if (preferred.isEmpty()) {
+        val bases = orderByLastOk(ctx, WidgetDevice.candidates(ctx))
+        if (bases.isEmpty()) {
             EventLog.event(ctx, "widget", "no-candidates")
             return@withContext Result.Failed("未配置入口地址")
         }
-        val bases = reorderByReachability(ctx, preferred)
         // 小组件失败以前完全静默：用户只看到「未连接」，日志里一个字都没有，
         // 根本分不清是地址没配、网络不通还是端点报错。每次尝试都落一条。
         EventLog.event(ctx, "widget", "try " + bases.joinToString(",") { short(it) })
@@ -95,18 +106,12 @@ object WidgetStateClient {
         // 同一台电脑的两条通道本来就该共用一份凭据，这里先把它搬过去。
         runCatching { carryUnlockCookie(bases) }
 
+        var realFailure: Result.Failed? = null
         var lastFailure: Result = Result.Failed("未配置入口地址")
         for (base in bases) {
-            var r = fetchOne(ctx, base, fresh)
-            // 桌面端正在重启 / 上游短暂不可达时代理会回 502；一次抖动不该让卡片立刻
-            // 变成「未连接 · HTTP 502」。对网关类 5xx 原地重试两次再算失败。
-            var attempt = 0
-            while (r is Result.Failed && isTransient(r.message) && attempt < 2) {
-                attempt++
-                EventLog.event(ctx, "widget", "retry ${attempt} ${short(base)} ${r.message.take(30)}")
-                delay(if (attempt == 1) 350L else 900L)
-                r = fetchOne(ctx, base, fresh)
-            }
+            // 不在同一条坏路上重试：502/503/504 是当前路由/网关给的，说明这条候选此刻不可用，
+            // 立刻换下一条（局域网优先，失败再走隧道）。同一地址原地重试只会让刷新多卡 1 秒多。
+            val r = fetchOne(ctx, base, fresh)
             when (r) {
                 is Result.Ok -> {
                     EventLog.event(ctx, "widget", "ok ${short(base)} ${r.raw.length}b")
@@ -119,15 +124,22 @@ object WidgetStateClient {
                 }
                 is Result.Failed -> {
                     lastFailure = r
+                    if (realFailure == null && !isTransient(r.message)) realFailure = r
                     EventLog.event(ctx, "widget", "fail ${short(base)} ${r.message.take(60)}")
                 }
             }
         }
-        return@withContext lastFailure
+        // 若一条给了「超时/断流」而另一条只是网关 502，优先把真实的那条原因报给用户。
+        return@withContext (realFailure ?: lastFailure)
     }
 
     private fun isTransient(message: String): Boolean =
         message == "HTTP 502" || message == "HTTP 503" || message == "HTTP 504"
+
+    /** 网关瞬时错误：上游/代理偶发抖动，同一地址稍等重试一次通常即可恢复。 */
+    private val TRANSIENT_HTTP_CODES = setOf(502, 503, 504)
+    private const val MAX_TRANSIENT_RETRIES = 1
+    private const val TRANSIENT_RETRY_DELAY_MS = 350L
 
     /**
      * 把 `dshgo-unlock` 在候选地址之间搬一份。
@@ -159,61 +171,52 @@ object WidgetStateClient {
     @Volatile
     private var physicalCache: Pair<Network, OkHttpClient>? = null
 
-    /**
-     * 按 TCP 可达性重排候选地址。
-     *
-     * 每条最多等 600ms：够局域网/隧道握手，又不至于让小组件刷新卡住。
-     * 可达的排前面（保持原来的偏好顺序），全不可达就原样返回，让后面的 HTTP 请求给出具体原因。
-     */
-    private suspend fun reorderByReachability(ctx: Context, bases: List<String>): List<String> {
-        if (bases.size < 2) return bases
-        // 上次成功的那条排最前：主/备两条都通时先走熟路，少一次「先打到备路再切」。
-        val lastOk = runCatching {
-            ctx.getSharedPreferences("dshgo_widget", Context.MODE_PRIVATE)
-                .getString("last_ok_base", "").orEmpty()
-        }.getOrDefault("")
-        if (lastOk.isNotBlank() && lastOk in bases) {
-            // 上次成功的那条直接排最前走真正的 HTTP：可达性由这次请求本身确认，
-            // 不再为它额外建一次 TCP 探活 socket；失败时 fetch() 会自然回退到下一条。
-            return listOf(lastOk) + bases.filter { it != lastOk }
-        }
-        // 还没有成功记录（首次连接/地址变更）：每条 600ms 并发探，总耗时封顶 600ms。
-        return coroutineScope {
-            val flags = bases.map { base -> async { base to tcpReachable(base) } }.awaitAll()
-            val reachable = flags.filter { it.second }.map { it.first }
-            val others = flags.filterNot { it.second }.map { it.first }
-            if (reachable.isEmpty()) bases else reachable + others
-        }
-    }
-
     /** 日志里只写 host:port，别把整条 URL 塞进事件流水。 */
     private fun short(base: String): String =
         base.removePrefix("http://").removePrefix("https://").trimEnd('/')
 
-    private fun tcpReachable(base: String): Boolean = try {
-        val uri = java.net.URI(base)
-        val host = uri.host ?: return false
-        val port = if (uri.port > 0) uri.port else 80
-        java.net.Socket().use { s ->
-            s.connect(java.net.InetSocketAddress(host, port), 600)
-            true
-        }
-    } catch (_: Throwable) {
-        false
+    /**
+     * 上次成功的那条通道排最前：Wi-Fi 下局域网排第一，但隧道其实才是通的（或反过来）时，
+     * 不必每拍都先等首选地址 2 秒连接超时再回退。不再额外做 TCP 探活，真实 HTTP 请求本身就是验证。
+     */
+    private fun orderByLastOk(ctx: Context, bases: List<String>): List<String> {
+        val lastOk = runCatching {
+            ctx.getSharedPreferences("dshgo_widget", Context.MODE_PRIVATE)
+                .getString("last_ok_base", "").orEmpty()
+        }.getOrDefault("")
+        if (lastOk.isBlank() || lastOk !in bases) return bases
+        return listOf(lastOk) + bases.filter { it != lastOk }
     }
 
     /** 单条地址的抓取 + 解锁重试。 */
     private suspend fun fetchOne(ctx: Context, base: String, fresh: Boolean = false): Result = withContext(Dispatchers.IO) {
         try {
             val url = "$base$PATH?$SESSIONS_QUERY" + if (fresh) "&fresh=1" else ""
-            var (code, body) = get(ctx, url)
-            // 未解锁：401 + {"error":{"code":"locked"},"needAuth":true}。
-            // 复用 App 里已保存的访问密码解锁一次再重试；拿不到密码就算 locked。
-            if (code == 401 || (code == 403 && body.contains("needAuth"))) {
-                if (!tryUnlock(ctx, base)) return@withContext Result.Locked
-                val retry = get(ctx, url)
-                code = retry.first
-                body = retry.second
+            var code: Int
+            var body: String
+            var transientRetry = 0
+            while (true) {
+                var (c, b) = get(ctx, url)
+                // 未解锁：401 + {"error":{"code":"locked"},"needAuth":true}。
+                // 复用 App 里已保存的访问密码解锁一次再重试；拿不到密码就算 locked。
+                if (c == 401 || (c == 403 && b.contains("needAuth"))) {
+                    if (!tryUnlock(ctx, base)) return@withContext Result.Locked
+                    val again = get(ctx, url)
+                    c = again.first
+                    b = again.second
+                }
+                code = c
+                body = b
+                // 后台/宿主冷启动时插件代理偶尔回 502（上游连接刚被重置），
+                // 先前直接切下一条候选，两条都抖一下就整轮失败。这里在同一地址
+                // 等 350ms 重试一次（仍在 7 秒预算内），仍失败再换路。
+                if (code in TRANSIENT_HTTP_CODES && transientRetry < MAX_TRANSIENT_RETRIES) {
+                    transientRetry++
+                    EventLog.event(ctx, "widget", "retry $transientRetry http $code")
+                    delay(TRANSIENT_RETRY_DELAY_MS)
+                    continue
+                }
+                break
             }
             if (code != 200) {
                 EventLog.event(ctx, "widget", "http $code ${body.take(60)}")
@@ -235,13 +238,20 @@ object WidgetStateClient {
                 return@withContext Result.Failed("端点报错")
             }
             Result.Ok(body, base)
+        } catch (c: CancellationException) {
+            // 协程超时/看门狗取消必须原样抛出，让调用方知道这是一次被中止的请求。
+            throw c
         } catch (t: Throwable) {
             EventLog.event(ctx, "widget", "exc ${(t.message ?: t.javaClass.simpleName).take(80)}")
             Result.Failed(t.message ?: t.javaClass.simpleName)
         }
     }
 
-    private fun get(ctx: Context, url: String): Pair<Int, String> {
+    /**
+     * 真正的可取消 HTTP 调用：enqueue + suspendCancellableCoroutine，超时取消时会立刻 cancel OkHttp Call，
+     * 不会像阻塞 execute 那样把协程取消后的线程占满 7 秒。
+     */
+    private suspend fun get(ctx: Context, url: String): Pair<Int, String> {
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
@@ -249,8 +259,26 @@ object WidgetStateClient {
             .header("User-Agent", UnlockClient.UA)
             .build()
         val http = if (AutoRoute.isLanUrl(url)) physicalClient(ctx) ?: client else client
-        http.newCall(req).execute().use { resp ->
-            return resp.code to (resp.body?.string() ?: "")
+        val call = http.newCall(req)
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation { runCatching { call.cancel() } }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { resp ->
+                            val code = resp.code
+                            val body = resp.body?.string() ?: ""
+                            if (cont.isActive) cont.resume(code to body)
+                        }
+                    } catch (t: Throwable) {
+                        if (cont.isActive) cont.resumeWithException(t)
+                    }
+                }
+            })
         }
     }
 
@@ -277,7 +305,6 @@ object WidgetStateClient {
         physicalCache?.let { (cachedNet, cached) -> if (cachedNet == net) return cached }
         val built = client.newBuilder()
             .socketFactory(net.socketFactory)
-            .connectTimeout(3, TimeUnit.SECONDS)
             .build()
         physicalCache = net to built
         return built

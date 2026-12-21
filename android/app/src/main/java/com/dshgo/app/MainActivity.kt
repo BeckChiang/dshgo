@@ -252,6 +252,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .cookieJar(WebViewCookies)
+            .proxy(java.net.Proxy.NO_PROXY)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .build()
