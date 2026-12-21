@@ -144,6 +144,8 @@ fun SetupScreen(
     initialUrl: String,
     /** 上次填过的 Tailscale 地址；「更改」进来时用它预填第二条，而不是把生效地址塞进局域网框。 */
     initialTail: String = "",
+    /** 从设备列表点「+」新增设备：两栏都留空，不回填任何已保存地址（预填干扰新设备录入）。 */
+    fresh: Boolean = false,
     error: String?,
     connecting: Boolean,
     onConnect: (String) -> Unit,
@@ -165,17 +167,22 @@ fun SetupScreen(
     // 以前不管生效的是哪条，都直接进 initialUrl —— 用的是 Tailscale（100.x）时，
     // 第二个框「局域网地址」里显示的就是 100.75.57.100，
     // 用户看到的是「局域网地址错了」，其实错在这里。
-    val startIsTail = initialUrl.isNotEmpty() && runCatching {
+    val startIsTail = !fresh && initialUrl.isNotEmpty() && runCatching {
         java.net.URI(initialUrl).host.orEmpty().startsWith("100.")
     }.getOrDefault(false)
     var text by remember {
         mutableStateOf(
-            if (startIsTail) prefs.getString(PREF_LAN, "") ?: "" else initialUrl,
+            when {
+                fresh -> ""
+                startIsTail -> prefs.getString(PREF_LAN, "") ?: ""
+                else -> initialUrl
+            },
         )
     }
     var tailText by remember {
         mutableStateOf(
             when {
+                fresh -> ""
                 startIsTail -> initialUrl
                 initialTail.isNotBlank() -> initialTail
                 else -> prefs.getString(PREF_TAIL, "") ?: ""
@@ -841,7 +848,16 @@ fun SettingsSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(start = 22.dp, end = 22.dp, bottom = 30.dp),
         ) {
-            Row(verticalAlignment = Alignment.Bottom) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_brand_glacier),
+                    contentDescription = null,
+                    tint = Color.Unspecified,
+                    modifier = Modifier
+                        .size(34.dp)
+                        .shadow(6.dp, RoundedCornerShape(10.dp)),
+                )
+                Spacer(Modifier.width(10.dp))
                 Text(
                     "设置",
                     style = MaterialTheme.typography.titleLarge.copy(fontSize = 25.sp),
@@ -852,7 +868,6 @@ fun SettingsSheet(
                     "Fnh Go · 冰川珠贝",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = gc.textDim,
-                    modifier = Modifier.padding(bottom = 4.dp),
                 )
             }
             Spacer(Modifier.height(20.dp))
@@ -868,10 +883,10 @@ fun SettingsSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             Spacer(Modifier.height(7.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(start = 13.dp, end = 4.dp),
@@ -903,8 +918,8 @@ fun SettingsSheet(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onOpenConnections,
-                shape = RoundedCornerShape(14.dp),
-                color = softAccent(),
+                shape = RoundedCornerShape(18.dp),
+                color = softAccent(0.18f),
             ) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
@@ -1014,10 +1029,10 @@ fun SettingsSheet(
             Spacer(Modifier.height(20.dp))
 
             // 屏幕常亮
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
             ) {
                 Row(
                     Modifier
@@ -1049,10 +1064,10 @@ fun SettingsSheet(
             SettingsGroupTitle("通知")
             Spacer(Modifier.height(8.dp))
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
             ) {
                 // 必须自己套一层 Column：Surface 的内容按 Box 排布，直接放多个
                 // 子节点会**互相重叠**（诊断文字压在标题上，实测踩过）。
@@ -1189,10 +1204,10 @@ fun SettingsSheet(
             // 放在这里而不是塞进通知那块：它和"怎么进这个 App"有关，
             // 和通知无关。设备实际支持什么写在下面 —— 用户选了"仅指纹/人脸"
             // 但这台设备只有人脸时，得让他看得见为什么弹的是人脸。
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Text(
@@ -1257,10 +1272,10 @@ fun SettingsSheet(
             Spacer(Modifier.height(8.dp))
 
             // 版本与更新
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-                color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
             ) {
                 Column(Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1489,10 +1504,10 @@ private fun SegmentedControl(
     selected: String,
     onSelect: (String) -> Unit,
 ) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
     ) {
         Column(
             modifier = Modifier.padding(4.dp),
@@ -3172,11 +3187,19 @@ private fun GlacierChannelRow(
         Spacer(Modifier.width(8.dp))
         Box(
             Modifier
-                .size(7.dp)
+                .size(13.dp)
                 .clip(CircleShape)
-                .background(if (dead) gc.danger else glacierStatusColor(status)),
-        )
-        Spacer(Modifier.width(8.dp))
+                .background(fg.copy(alpha = 0.20f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(fg),
+            )
+        }
+        Spacer(Modifier.width(6.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 GlacierTag(
@@ -3189,8 +3212,8 @@ private fun GlacierChannelRow(
                     Text(
                         host,
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
                         color = gc.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -3270,7 +3293,7 @@ private fun GlacierDeviceCard(
             ) {
                 Text(
                     group.name,
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
                     color = gc.text,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -3358,7 +3381,7 @@ private fun GlacierDeviceSummaryCard(
         Column(Modifier.weight(1f)) {
             Text(
                 group.name,
-                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Bold),
                 color = gc.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

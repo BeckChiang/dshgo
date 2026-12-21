@@ -170,7 +170,7 @@ fun Modifier.glacierGlass(
     var base = this
     if (withShadow) {
         base = base.shadow(
-            elevation = if (c.dark) 10.dp else 8.dp,
+            elevation = if (c.dark) 12.dp else 10.dp,
             shape = shape,
             ambientColor = if (c.dark) Color(0xFF020B18) else Color(0xFF3A6B9E),
             spotColor = if (c.dark) Color(0xFF020B18) else Color(0xFF3A6B9E),
@@ -179,7 +179,7 @@ fun Modifier.glacierGlass(
     return base
         .clip(shape)
         .background(fill, shape)
-        .border(BorderStroke(if (active) 1.2.dp else 1.dp, borderBrush), shape)
+        .border(BorderStroke(if (active) 1.5.dp else 1.dp, borderBrush), shape)
 }
 
 @Composable

@@ -407,11 +407,26 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                             settingsOpen = false,
                             setupError = null,
                             connecting = false,
+                            setupForAdd = false,
                         )
                     },
-                    onCancelSetup = { ui = ui.copy(screen = Screen.Dsh) },
+                    onCancelSetup = {
+                        val backToList = ui.setupForAdd
+                        ui = ui.copy(
+                            screen = if (backToList) Screen.Connections else Screen.Dsh,
+                            setupForAdd = false,
+                            connecting = false,
+                        )
+                        if (backToList) refreshConnections()
+                    },
                     onSetupBack = {
-                        ui = ui.copy(screen = if (loaded) Screen.Dsh else Screen.Connections)
+                        val backToList = ui.setupForAdd || !loaded
+                        ui = ui.copy(
+                            screen = if (backToList) Screen.Connections else Screen.Dsh,
+                            setupForAdd = false,
+                            connecting = false,
+                        )
+                        if (backToList) refreshConnections()
                     },
                     onLayout = ::setLayout,
                     onScale = ::applyScale,
@@ -429,12 +444,19 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     // ★ 必须同时关掉设置面板 —— 它是 ModalBottomSheet，
                     //   只改 screen 的话连接页会开在它**后面**，用户看到的还是设置。
                     onOpenConnections = {
-                        ui = ui.copy(screen = Screen.Connections, settingsOpen = false)
+                        ui = ui.copy(screen = Screen.Connections, settingsOpen = false, setupForAdd = false)
                         // ★ 从 DSH 回列表要重读 + 重探：切换过网络之后地址可能已经变了，
                         //   列表还挂着旧地址的话，点进去必然连不上（用户实测：要手动点刷新）。
                         refreshConnections()
                     },
-                    onOpenSetupForAdd = { ui = ui.copy(screen = Screen.Setup, setupError = null) },
+                    onOpenSetupForAdd = {
+                        ui = ui.copy(
+                            screen = Screen.Setup,
+                            setupError = null,
+                            connecting = false,
+                            setupForAdd = true,
+                        )
+                    },
                     onBackToDsh = { ui = ui.copy(screen = Screen.Dsh) },
                     onSwitchConn = ::switchTo,
                     onProbeConn = ::refreshConnections,
@@ -1007,7 +1029,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
         val entry = prefs.entryUrl()
         if (entry.isEmpty()) {
-            ui = ui.copy(screen = Screen.Setup, connecting = false)
+            ui = ui.copy(screen = Screen.Setup, connecting = false, setupForAdd = false)
             return
         }
 
@@ -1049,6 +1071,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         ui = ui.copy(
             screen = Screen.Dsh,
             connecting = false,
+            setupForAdd = false,
             dshReady = false,
             dshError = null,
         )
@@ -1128,6 +1151,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             screen = Screen.Setup,
             settingsOpen = false,
             connecting = false,
+            setupForAdd = false,
             setupError = null,
             dshReady = false,
             dshError = null,
@@ -1169,7 +1193,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             // 之前点刷新才弹解锁页，就是因为只有刷新那条路做了这个检查。
             val entry = prefs.entryUrl()
             if (entry.isEmpty()) {
-                ui = ui.copy(screen = Screen.Setup, dshReady = false)
+                ui = ui.copy(screen = Screen.Setup, dshReady = false, setupForAdd = false)
             } else {
                 startLoadTimeout()
                 gateThenLoad(entry)
@@ -2154,7 +2178,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             if (next != null) {
                 switchTo(next)
             } else {
-                ui = ui.copy(screen = Screen.Setup, entryUrl = "", dshReady = false)
+            ui = ui.copy(screen = Screen.Setup, entryUrl = "", dshReady = false, setupForAdd = false)
             }
         }
         refreshConnections()
@@ -2418,8 +2442,16 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 ui = ui.copy(screen = Screen.Connections)
                 refreshConnections()
             }
-            // 从设置里「更改地址」进来的，给一条退路
-            ui.screen == Screen.Setup && loaded -> ui = ui.copy(screen = Screen.Dsh)
+            // 添加设备页按返回回设备列表；从设置里「更改地址」进来的才回 DSH
+            ui.screen == Screen.Setup -> {
+                val backToList = ui.setupForAdd || !loaded
+                ui = ui.copy(
+                    screen = if (backToList) Screen.Connections else Screen.Dsh,
+                    setupForAdd = false,
+                    connecting = false,
+                )
+                if (backToList) refreshConnections()
+            }
             else -> finish()
         }
     }
@@ -2553,6 +2585,8 @@ data class ShellState(
     /** 握手是否在飞 —— 连接页的按钮靠它转圈。 */
     val connecting: Boolean = false,
     val setupError: String? = null,
+    /** 从设备列表点「+」进入 Setup：两栏留空，返回时回设备列表而不是 DSH。 */
+    val setupForAdd: Boolean = false,
     val dshReady: Boolean = false,
     val dshError: String? = null,
     /**
@@ -2731,11 +2765,12 @@ private fun Shell(
 
             Screen.Setup -> SetupScreen(
                 initialUrl = state.entryUrl.ifEmpty { Prefs.DEFAULT_URL },
+                fresh = state.setupForAdd && state.setupError == null,
                 error = state.setupError,
                 connecting = state.connecting,
                 onConnect = { onConnect(it) },
                 onScan = onScan,
-                onCancel = if (state.dshReady) onCancelSetup else null,
+                onCancel = if (state.setupForAdd || state.dshReady) onCancelSetup else null,
             )
 
             Screen.Connections -> ConnectionsScreen(
