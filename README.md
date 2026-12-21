@@ -289,13 +289,14 @@ cd android
 5. **创建 GitHub Release**：
 
    ```bash
+   cp android/app/build/outputs/apk/release/app-release.apk FnhGo-latest.apk
    gh release create v5.0.0 \
-     app-release.apk#FnhGo-latest.apk \
+     FnhGo-latest.apk \
      version.json \
-     --repo BeckChiang/dshgo --title "Fnh Go 5.0.0" --notes-file CHANGELOG-entry.md
+     --repo BeckChiang/dshgo --title "Fnh Go 5.0.0" --notes-file CHANGELOG-entry.md --latest
    ```
 
-   资产固定为 `FnhGo-latest.apk` 与 `version.json`；`https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk` 会自动指向最新正式版。
+   资产文件名必须正好是 `FnhGo-latest.apk` 与 `version.json`（`gh` 的 `path#label` 只改显示标签、不会重命名资产）；`https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk` 会自动指向最新正式版。
 
 ---
 
