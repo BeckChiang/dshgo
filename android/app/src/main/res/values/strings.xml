@@ -25,6 +25,7 @@
     <string name="widget_fallback_approval">%1$d 个操作等你批准 · 点开 App</string>
     <string name="widget_fallback_running">%1$d 个会话在跑 · 点开 App</string>
     <string name="widget_refresh_desc">刷新小组件</string>
+    <string name="widget_refresh_label">刷新</string>
 
     <!-- 定时任务小组件 -->
     <string name="widget_schedule_label">Fnh Go 定时任务</string>

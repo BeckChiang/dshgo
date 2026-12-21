@@ -41,6 +41,7 @@ object WidgetRefresher {
     /** 请求被节流/合并时记一笔，本轮结束后补跑一次，避免「最后一次状态变化丢了」。 */
     private var pending = false
     private var lastStartAt = 0L
+    private var pendingManualTunnel: String? = null
 
     /**
      * 连续失败次数，用来做退避。
@@ -157,6 +158,63 @@ object WidgetRefresher {
         // 用户会以为它还在努力，其实是没连上。
         val suffix = if (fresh) " · 检查中…" else ""
         return (if (lastOkAt > 0) "$base · 上次 $t" else base) + suffix
+    }
+
+    private fun widgetPrefs(ctx: Context) =
+        ctx.getSharedPreferences("dshgo_widget", Context.MODE_PRIVATE)
+
+    private fun writeManual(ctx: Context, msg: String) {
+        widgetPrefs(ctx).edit()
+            .putLong("manual_at", System.currentTimeMillis())
+            .putString("manual_msg", msg)
+            .apply()
+    }
+
+    /** 小组件底部手动刷新结果（20 秒内显示，过期回到常规通道状态）。 */
+    fun manualFooter(ctx: Context): String? {
+        val sp = widgetPrefs(ctx)
+        val at = sp.getLong("manual_at", 0L)
+        val msg = sp.getString("manual_msg", "").orEmpty().trim()
+        if (msg.isEmpty() || at <= 0L) return null
+        if (System.currentTimeMillis() - at > 20_000L) return null
+        return msg
+    }
+
+    /** 手动刷新前先检查/拉起隧道；返回底部要显示的一句话。 */
+    private fun manualTunnelCheck(ctx: Context): String {
+        fun connectedText(): String {
+            val st = runCatching { TsTunnel.state(ctx) }.getOrDefault("")
+            return if (st == "Running") "隧道已连接" else "隧道已建立"
+        }
+        if (runCatching { TsTunnel.tunUp() }.getOrDefault(false)) return connectedText()
+        if (runCatching { TsTunnel.otherVpnActive(ctx) }.getOrDefault(false)) return "其它 VPN 占用，隧道待命"
+        if (!TsTunnel.wantsTunnel(ctx) && !TsTunnel.everConnected(ctx)) return "隧道未启用"
+        if (runCatching { TsTunnel.needsConsent(ctx) }.getOrNull() != null) return "隧道需重新授权"
+        val started = runCatching { TsTunnel.recoverOnNetworkChange(ctx, "widget-refresh") }.getOrDefault(false)
+        val deadline = System.currentTimeMillis() + 3_800L
+        while (System.currentTimeMillis() < deadline) {
+            if (runCatching { TsTunnel.tunUp() }.getOrDefault(false)) return connectedText()
+            try {
+                Thread.sleep(250L)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        if (runCatching { TsTunnel.otherVpnActive(ctx) }.getOrDefault(false)) return "其它 VPN 占用，隧道待命"
+        return if (started) "隧道重连中" else "隧道待恢复"
+    }
+
+    /** 小组件「刷新」按钮：先检查隧道，再强制拉快照，底部持续反馈阶段与结果。 */
+    fun manualRefresh(ctx: Context) {
+        val app = ctx.applicationContext
+        writeManual(app, "刷新中 · 正在检查隧道…")
+        DshWidgetProvider.update(app, SessionWatcher.summary.value)
+        scope.launch {
+            val tunnel = runCatching { manualTunnelCheck(app) }.getOrDefault("隧道检查失败")
+            writeManual(app, "正在拉取会话 · $tunnel")
+            DshWidgetProvider.update(app, SessionWatcher.summary.value)
+            refresh(app, force = true, manualTunnel = tunnel)
+        }
     }
 
     /**
@@ -298,13 +356,17 @@ object WidgetRefresher {
      *
      * @param force true 时跳过节流（用户点了工作区胶囊，必须立刻看到结果）。
      */
-    fun refresh(ctx: Context, force: Boolean = false) {
+    fun refresh(ctx: Context, force: Boolean = false, manualTunnel: String? = null) {
         val app = ctx.applicationContext
         // 没配入口地址就没有可拉的东西：别发请求，直接留着降级文案。
         if (WidgetDevice.url(app).isBlank()) {
             lastOutcome = Outcome.Offline
             lastError = "未配置地址"
             EventLog.event(app, "widget", "no-url")
+            if (manualTunnel != null) {
+                writeManual(app, "刷新失败 · 未配置地址 · $manualTunnel")
+                DshWidgetProvider.update(app, SessionWatcher.summary.value)
+            }
             return
         }
         synchronized(this) {
@@ -314,10 +376,16 @@ object WidgetRefresher {
             // 手机一直发热耗电，卡片却始终「未连接」。
             val gap = if (failStreak == 0) MIN_INTERVAL_MS else minOf(MIN_INTERVAL_MS shl minOf(failStreak, 3), 120_000L)
             val flying = inFlight?.isActive == true
-            if (flying || (now - lastStartAt < gap && (failStreak > 0 || !force))) {
+            if (flying || (now - lastStartAt < gap && !force)) {
                 // 丢掉请求就等于丢掉一次状态变化（用户看到「在跑 1 个」但行还是旧的）。
                 // 记下来，等这一轮结束后补一次；force 只在健康时不排队（本来就是为了立刻看）。
-                if (flying) pending = true
+                if (flying) {
+                    pending = true
+                    if (manualTunnel != null) pendingManualTunnel = manualTunnel
+                } else if (manualTunnel != null) {
+                    // 极端情况下上次刚启动不足 15s 但 force 已跳过节流，这里不会走到。
+                    writeManual(app, "刷新过于频繁 · $manualTunnel")
+                }
                 // 被节流也要重绘一次：statusText() 会随时间从「检查中」变「超时」，
                 // 不重绘就停在旧字上（用户 21:42 截图就是这个）。
                 DshWidgetProvider.update(app, SessionWatcher.summary.value)
@@ -380,11 +448,28 @@ object WidgetRefresher {
                 )
                 DshWidgetProvider.update(app, SessionWatcher.summary.value)
                 ScheduleWidgetProvider.update(app)
+                if (manualTunnel != null) {
+                    val finalText = when (lastOutcome) {
+                        Outcome.Ok -> "已刷新 · $manualTunnel"
+                        Outcome.Locked -> "需要解锁 · $manualTunnel"
+                        else -> "刷新失败 · $manualTunnel"
+                    }
+                    writeManual(app, finalText)
+                    DshWidgetProvider.update(app, SessionWatcher.summary.value)
+                    ScheduleWidgetProvider.update(app)
+                }
                 if (pending) {
                     pending = false
+                    val pt = pendingManualTunnel
+                    pendingManualTunnel = null
                     // 补跑一次：这一轮拿到的可能是变化之前的状态。
                     // 只在健康时补 —— 失败时再补就是自己追自己，永远停不下来。
-                    if (lastOutcome == Outcome.Ok) refresh(app, force = true)
+                    if (lastOutcome == Outcome.Ok) {
+                        refresh(app, force = true, manualTunnel = pt)
+                    } else if (pt != null) {
+                        writeManual(app, "刷新失败 · $pt")
+                        DshWidgetProvider.update(app, SessionWatcher.summary.value)
+                    }
                 }
             }
         }

@@ -34,6 +34,8 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
      * 那样会把别的 VPN 误判成「我们的隧道已建立」（beck.67）。
      */
     private static volatile boolean tunnelEstablished = false;
+    /** 服务进程是否还活着（即使 TUN 尚未建立），用于旧系统识别自家 VPN。 */
+    private static volatile boolean serviceAlive = false;
 
     private final android.os.Handler mainHandler =
         new android.os.Handler(android.os.Looper.getMainLooper());
@@ -46,6 +48,10 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
 
     public static boolean isForegroundOnly() {
         return foregroundOnly;
+    }
+
+    public static boolean isServiceAlive() {
+        return serviceAlive;
     }
 
     /** 隧道状态有变时，让主常驻通知（WatchService）重算「网络环境」一行。 */
@@ -89,6 +95,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
     @Override
     public void onCreate() {
         super.onCreate();
+        serviceAlive = true;
         EventLog.event(this, "vpn.service", "create");
         Tunnel.get(this).ensureEngine();
         EventLog.event(this, "vpn.service", "engine ready");
@@ -290,6 +297,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
     @Override
     public void onDestroy() {
         stopped = true;
+        serviceAlive = false;
         tunnelEstablished = false;
         foregroundOnly = false;
         mainHandler.post(new Runnable() {

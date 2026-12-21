@@ -40,6 +40,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -664,6 +665,108 @@ internal fun SettingsGroupTitle(text: String) {
 }
 
 /**
+ * 设置页统一的珠母玻璃卡片：20dp 圆角、珠光描边与内高光，与「内嵌 Tailscale」同源。
+ */
+@Composable
+private fun SettingsCard(
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+    padding: PaddingValues = PaddingValues(start = 16.dp, end = 14.dp, top = 14.dp, bottom = 14.dp),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Box(
+        modifier
+            .fillMaxWidth()
+            .glacierGlass(shape = RoundedCornerShape(20.dp), active = active, strong = true),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(padding), content = content)
+    }
+}
+
+@Composable
+private fun SettingsBadge(icon: Int, tint: Color? = null) {
+    val c = GlacierTheme.colors
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .glacierGlass(shape = CircleShape, strong = false, withShadow = false),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = tint ?: c.accentSolid,
+            modifier = Modifier.size(19.dp),
+        )
+    }
+}
+
+@Composable
+private fun SettingsDivider() {
+    val c = GlacierTheme.colors
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(vertical = 12.dp)
+            .height(1.dp)
+            .background(
+                Brush.horizontalGradient(
+                    listOf(Color.Transparent, c.fieldBorder.copy(alpha = 0.65f), Color.Transparent),
+                ),
+            ),
+    )
+}
+
+@Composable
+private fun SettingsHeaderRow(
+    icon: Int,
+    title: String,
+    subtitle: String,
+    tag: String? = null,
+    tagTint: Color? = null,
+    iconTint: Color? = null,
+    subtitleColor: Color? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val c = GlacierTheme.colors
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        SettingsBadge(icon, iconTint)
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    title,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = c.text,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (tag != null) {
+                    Spacer(Modifier.width(6.dp))
+                    GlacierTag(text = tag, tint = tagTint ?: c.accentSolid, fontSize = 9.sp)
+                }
+            }
+            if (subtitle.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = subtitleColor ?: c.textDim,
+                )
+            }
+        }
+        if (trailing != null) {
+            Spacer(Modifier.width(8.dp))
+            trailing()
+        }
+    }
+}
+
+/**
  * 小组件看哪台电脑。
  *
  * 为什么放在设置里而不是小组件上：RemoteViews 里没法放列表，多选一项就得
@@ -673,93 +776,100 @@ internal fun SettingsGroupTitle(text: String) {
 @Composable
 private fun WidgetDeviceSection() {
     val context = LocalContext.current
+    val c = GlacierTheme.colors
     val connections = remember { ConnectionStore.all(context) }
     var picked by remember { mutableStateOf(Prefs(context).widgetDeviceId()) }
     val resolved = WidgetDevice.url(context)
 
     SettingsGroupTitle("小组件")
     Spacer(Modifier.height(8.dp))
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF).copy(alpha = 0.5f),
-    ) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Text(
-                "会话小组件显示哪台电脑",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                "现在用的是 ${if (resolved.isBlank()) "（还没配地址）" else resolved.removePrefix("http://").removePrefix("https://")}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.height(6.dp))
+    SettingsCard {
+        SettingsHeaderRow(
+            icon = FnhIcons.Message,
+            title = "会话小组件显示哪台电脑",
+            subtitle = "现在用的是 ${if (resolved.isBlank()) "（还没配地址）" else resolved.removePrefix("http://").removePrefix("https://")}",
+        )
+        Spacer(Modifier.height(4.dp))
 
+        WidgetDeviceChoice(
+            label = "跟随当前连接",
+            selected = picked.isBlank(),
+            onClick = {
+                picked = ""
+                Prefs(context).setWidgetDeviceId("")
+                WidgetRefresher.refresh(context, force = true)
+            },
+        )
+        // ★ 按「同一台电脑」归并：局域网与外网是两条通道，不是两台设备。
+        //   以前直接遍历连接列表，于是同一台电脑会出现两次，用户选了其中一条
+        //   另一条就点不上（实测反馈）。
+        val groups = connections.groupBy {
+            if (it.deviceId.isNotBlank()) "d:${it.deviceId}" else "c:${it.id}"
+        }
+        groups.forEach { (key, rows) ->
+            val head = rows.first()
+            val pickedKey = connections.firstOrNull { it.id == picked }?.let {
+                if (it.deviceId.isNotBlank()) "d:${it.deviceId}" else "c:${it.id}"
+            }
             WidgetDeviceChoice(
-                label = "跟随当前连接",
-                selected = picked.isBlank(),
+                label = if (rows.size > 1) "${head.displayName()} · ${rows.size} 条通道" else head.displayName(),
+                selected = picked.isNotBlank() && pickedKey == key,
                 onClick = {
-                    picked = ""
-                    Prefs(context).setWidgetDeviceId("")
+                    picked = head.id
+                    Prefs(context).setWidgetDeviceId(head.id)
                     WidgetRefresher.refresh(context, force = true)
                 },
             )
-            // ★ 按「同一台电脑」归并：局域网与外网是两条通道，不是两台设备。
-            //   以前直接遍历连接列表，于是同一台电脑会出现两次，用户选了其中一条
-            //   另一条就点不上（实测反馈）。
-            val groups = connections.groupBy {
-                if (it.deviceId.isNotBlank()) "d:${it.deviceId}" else "c:${it.id}"
-            }
-            groups.forEach { (key, rows) ->
-                val head = rows.first()
-                val pickedKey = connections.firstOrNull { it.id == picked }?.let {
-                    if (it.deviceId.isNotBlank()) "d:${it.deviceId}" else "c:${it.id}"
-                }
-                WidgetDeviceChoice(
-                    label = if (rows.size > 1) "${head.displayName()} · ${rows.size} 条通道" else head.displayName(),
-                    selected = picked.isNotBlank() && pickedKey == key,
-                    onClick = {
-                        picked = head.id
-                        Prefs(context).setWidgetDeviceId(head.id)
-                        WidgetRefresher.refresh(context, force = true)
-                    },
-                )
-            }
-            if (connections.isEmpty()) {
-                Text(
-                    "还没有添加过电脑，先在列表里连一台。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+        }
+        if (connections.isEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "还没有添加过电脑，先在列表里连一台。",
+                fontSize = 11.5.sp,
+                lineHeight = 16.sp,
+                color = c.textDim,
+            )
         }
     }
 }
 
 @Composable
-private fun WidgetDeviceChoice(label: String, selected: Boolean, onClick: () -> Unit) {    Row(
+private fun WidgetDeviceChoice(label: String, selected: Boolean, onClick: () -> Unit) {
+    val c = GlacierTheme.colors
+    val shape = RoundedCornerShape(12.dp)
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .padding(top = 6.dp)
+            .clip(shape)
+            .then(
+                if (selected) {
+                    Modifier.background(Brush.horizontalGradient(listOf(c.accentStart, c.accentEnd)))
+                } else {
+                    Modifier
+                        .background(c.fieldBg.copy(alpha = if (c.dark) 0.7f else 0.85f))
+                        .border(1.dp, c.fieldBorder.copy(alpha = 0.5f), shape)
+                },
+            )
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (selected) DshColor.Accent else MaterialTheme.colorScheme.onSurface,
+            fontSize = 12.5.sp,
+            lineHeight = 17.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) c.onAccent else c.text,
             modifier = Modifier.weight(1f),
         )
         if (selected) {
+            Spacer(Modifier.width(6.dp))
             Icon(
                 painter = painterResource(FnhIcons.Check),
                 contentDescription = "已选择",
-                tint = DshColor.Accent,
-                modifier = Modifier.size(18.dp),
+                tint = c.onAccent,
+                modifier = Modifier.size(16.dp),
             )
         }
     }
@@ -829,15 +939,17 @@ fun SettingsSheet(
     onChangeUrl: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val gc = GlacierTheme.colors
+    val c = GlacierTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp),
-        containerColor = if (gc.dark) Color(0xFF0F2542) else Color(0xFFF5FAFF),
-        scrimColor = gc.backScrim,
+        containerColor = if (c.dark) Color(0xFF0F2542) else Color(0xFFF5FAFF),
+        scrimColor = c.backScrim,
         dragHandle = {
             Box(
                 Modifier
@@ -845,7 +957,7 @@ fun SettingsSheet(
                     .width(40.dp)
                     .height(4.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(gc.textFaint.copy(alpha = 0.55f)),
+                    .background(c.textFaint.copy(alpha = 0.55f)),
             )
         },
     ) {
@@ -870,234 +982,243 @@ fun SettingsSheet(
                 Text(
                     "设置",
                     style = MaterialTheme.typography.titleLarge.copy(fontSize = 25.sp),
-                    color = gc.text,
+                    color = c.text,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
                     "Fnh Go · 冰川珠贝",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = gc.textDim,
+                    color = c.textDim,
                 )
             }
             Spacer(Modifier.height(20.dp))
 
+            // ── 连接 ─────────────────────────────────────────────────────────
             SettingsGroupTitle("连接")
             Spacer(Modifier.height(8.dp))
 
-            // 入口地址
-            Text(
-                "入口地址",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(7.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 13.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            // 入口地址：与内嵌 Tailscale 卡片同构（圆玻璃图标 + 值框 + 同样式按钮）。
+            SettingsCard(padding = PaddingValues(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SettingsBadge(FnhIcons.Key)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "入口地址",
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.text,
+                            )
+                            if (url.isNotBlank()) {
+                                Spacer(Modifier.width(6.dp))
+                                GlacierTag(text = channelLabel(url), tint = c.accentSolid, fontSize = 9.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            if (url.isBlank()) "未设置入口地址" else "当前正在使用的连接入口",
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = c.textDim,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    GlacierSecondaryButton(
+                        text = "更改",
+                        onClick = onChangeUrl,
+                        modifier = Modifier.width(68.dp),
+                        height = 38.dp,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.fieldBg)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                 ) {
                     Text(
                         url.ifEmpty { "未设置" },
-                        modifier = Modifier.weight(1f).padding(vertical = 13.dp),
                         fontFamily = FontFamily.Monospace,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (url.isBlank()) c.textDim else c.text,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurface,
                     )
-                    TextButton(onClick = onChangeUrl) {
-                        Text(
-                            "更改",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // 连接管理入口：同一套圆角、图标、标签与右侧按钮。
+            SettingsCard(padding = PaddingValues(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)) {
+                SettingsHeaderRow(
+                    icon = FnhIcons.Swap,
+                    title = "连接管理",
+                    subtitle = "切换当前设备，管理已保存的通道",
+                    tag = if (connectionCount > 0) "$connectionCount 个" else null,
+                    trailing = {
+                        GlacierSecondaryButton(
+                            text = "管理",
+                            onClick = onOpenConnections,
+                            modifier = Modifier.width(68.dp),
+                            height = 38.dp,
                         )
-                    }
-                }
+                    },
+                )
             }
 
             Spacer(Modifier.height(20.dp))
 
-            // 连接管理入口。放在入口地址下面 —— 它管的就是那个地址。
-            Spacer(Modifier.height(14.dp))
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                onClick = onOpenConnections,
-                shape = RoundedCornerShape(18.dp),
-                color = softAccent(0.18f),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "连接",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        if (connectionCount > 1) "$connectionCount 个 · 切换" else "管理",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = DshColor.Accent,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(20.dp))
-
+            // ── 界面 ─────────────────────────────────────────────────────────
             SettingsGroupTitle("界面")
             Spacer(Modifier.height(8.dp))
 
-            // 布局
-            Text(
-                "会话内界面布局",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Spacer(Modifier.height(7.dp))
-            SegmentedControl(
-                options = listOf(
-                    Prefs.LAYOUT_AUTO to "自动",
-                    Prefs.LAYOUT_MOBILE to "手机",
-                    Prefs.LAYOUT_DESKTOP to "宽屏",
-                ),
-                selected = layout,
-                onSelect = onLayout,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                when (layout) {
-                    Prefs.LAYOUT_MOBILE -> "始终用抽屉布局，单手操作最顺。"
-                    Prefs.LAYOUT_DESKTOP -> "始终用电脑布局，平板横屏信息密度最高。"
-                    else -> "窄屏用抽屉布局，≥1024px 用电脑布局，手机和平板各就各位。"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Spacer(Modifier.height(20.dp))
-
-
-            // 界面缩放
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "界面缩放",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
+            SettingsCard(padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+                SettingsHeaderRow(
+                    icon = FnhIcons.Fullscreen,
+                    title = "会话内界面布局",
+                    subtitle = "选择 DSH 会话页的显示密度，其他页面不受影响",
                 )
-                Text(
-                    "${(scale * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
+                Spacer(Modifier.height(10.dp))
+                SegmentedControl(
+                    options = listOf(
+                        Prefs.LAYOUT_AUTO to "自动",
+                        Prefs.LAYOUT_MOBILE to "手机",
+                        Prefs.LAYOUT_DESKTOP to "宽屏",
+                    ),
+                    selected = layout,
+                    onSelect = onLayout,
                 )
-                if (scale != Prefs.SCALE_DEFAULT) {
-                    TextButton(onClick = { onScale(Prefs.SCALE_DEFAULT) }) {
-                        Text("重置", style = MaterialTheme.typography.labelMedium)
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    when (layout) {
+                        Prefs.LAYOUT_MOBILE -> "始终用抽屉布局，单手操作最顺。"
+                        Prefs.LAYOUT_DESKTOP -> "始终用电脑布局，平板横屏信息密度最高。"
+                        else -> "窄屏用抽屉布局，≥1024px 用电脑布局，手机和平板各就各位。"
+                    },
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = c.textDim,
+                )
+
+                SettingsDivider()
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SettingsBadge(FnhIcons.TextSize)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "界面缩放",
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.text,
+                                modifier = Modifier.weight(1f),
+                            )
+                            GlacierTag(
+                                text = "${(scale * 100).roundToInt()}%",
+                                tint = c.accentSolid,
+                                fontSize = 11.sp,
+                            )
+                            if (scale != Prefs.SCALE_DEFAULT) {
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .clickable { onScale(Prefs.SCALE_DEFAULT) }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        "重置",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.accentSolid,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "等比缩放整个 DSH 界面（文字、按钮、间距一起变），拖动即时生效。",
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = c.textDim,
+                        )
                     }
                 }
-            }
-            GlacierSlider(
-                value = scale,
-                onValueChange = onScale,
-                valueRange = Prefs.SCALE_MIN..Prefs.SCALE_MAX,
-                steps = 16,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Row(Modifier.fillMaxWidth()) {
-                Text(
-                    "小",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                Spacer(Modifier.height(4.dp))
+                GlacierSlider(
+                    value = scale,
+                    onValueChange = onScale,
+                    valueRange = Prefs.SCALE_MIN..Prefs.SCALE_MAX,
+                    steps = 16,
+                    modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "大",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "等比缩放整个 DSH 界面（文字、按钮、间距一起变），拖动即时生效。",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+                Row(Modifier.fillMaxWidth()) {
+                    Text("小", fontSize = 10.5.sp, color = c.textFaint)
+                    Spacer(Modifier.weight(1f))
+                    Text("大", fontSize = 10.5.sp, color = c.textFaint)
+                }
 
-            Spacer(Modifier.height(20.dp))
+                SettingsDivider()
 
-            // 屏幕常亮
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
-            ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SettingsBadge(FnhIcons.Eye)
+                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             "屏幕常亮",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.text,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "看 agent 跑长任务时不让屏幕熄灭",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = c.textDim,
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     GlacierSwitch(checked = awake, onCheckedChange = { onToggleAwake() })
                 }
             }
 
             Spacer(Modifier.height(20.dp))
 
-
-            // 通知
+            // ── 通知 ─────────────────────────────────────────────────────────
             SettingsGroupTitle("通知")
             Spacer(Modifier.height(8.dp))
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
-            ) {
-                // 必须自己套一层 Column：Surface 的内容按 Box 排布，直接放多个
-                // 子节点会**互相重叠**（诊断文字压在标题上，实测踩过）。
-                Column(Modifier.padding(14.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
+            SettingsCard(padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SettingsBadge(FnhIcons.Bell, tint = if (notifyEnabled) c.accentSolid else c.textDim)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
                         Text(
                             "会话完成通知",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.text,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "某个会话回答完成后推送通知；开启后会有一条常驻通知保活",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = c.textDim,
                         )
                     }
+                    Spacer(Modifier.width(8.dp))
                     GlacierSwitch(checked = notifyEnabled, onCheckedChange = { onToggleNotify() })
                 }
 
@@ -1105,38 +1226,52 @@ fun SettingsSheet(
                 // 以及一个直接跳到系统通知设置的入口 —— 渠道的重要性归系统管，
                 // 代码改不动用户已经选过的设置。
                 if (notifyEnabled) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(12.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        OutlinedButton(onClick = onTestNotify, contentPadding = PaddingValues(horizontal = 12.dp)) {
-                            Text("发条测试通知", style = MaterialTheme.typography.labelMedium)
-                        }
-                        TextButton(onClick = onNotifySettings, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                            Text("系统设置", style = MaterialTheme.typography.labelMedium)
-                        }
+                        GlacierSecondaryButton(
+                            text = "发条测试通知",
+                            onClick = onTestNotify,
+                            modifier = Modifier.weight(1f),
+                            height = 38.dp,
+                        )
+                        GlacierSecondaryButton(
+                            text = "系统设置",
+                            onClick = onNotifySettings,
+                            modifier = Modifier.weight(1f),
+                            height = 38.dp,
+                        )
                     }
                     notifyProblem?.let { problem ->
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         Text(
                             problem,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = DshColor.Danger,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = c.danger,
                         )
                     }
 
+                    SettingsDivider()
+
                     // 事件流诊断。通知是从这条流里来的，它断了就什么都收不到 ——
                     // 而以前断了只把状态点变灰，原因哪儿都看不到。
-                    Spacer(Modifier.height(10.dp))
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 Modifier
                                     .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(if (streamLive) DshColor.Running else DshColor.TextFaintLight),
+                                    .background(
+                                        when {
+                                            streamLive -> c.online
+                                            streamError != null -> c.danger
+                                            else -> c.textFaint
+                                        },
+                                    ),
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
@@ -1145,10 +1280,21 @@ fun SettingsSheet(
                                     "poll" -> "轮询模式（上游不支持事件流）"
                                     else -> "事件流未连接"
                                 },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.text,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (streamLive || streamMode == "poll") {
+                                GlacierTag(
+                                    text = if (streamMode == "poll") "轮询" else "实时",
+                                    tint = if (streamLive && streamMode == "stream") c.online else c.accentSolid,
+                                    fontSize = 9.sp,
+                                )
+                            }
                         }
+                        Spacer(Modifier.height(4.dp))
                         val detail = when {
                             streamMode == "poll" ->
                                 "这台电脑上的 DSH 没有 WebSocket 事件流（0.1.2 之前没有），" +
@@ -1160,51 +1306,51 @@ fun SettingsSheet(
                         }
                         Text(
                             detail,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (streamError != null) DshColor.Danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = if (streamError != null) c.danger else c.textDim,
                         )
 
                         // 让用户能把完整诊断贴出来。截图会把长错误压成一行看不清，
                         // 而这条信息正是定位问题唯一需要的东西。
-                        val clip = LocalClipboardManager.current
-                        var copied by remember { mutableStateOf(false) }
-                        TextButton(
+                        Spacer(Modifier.height(8.dp))
+                        GlacierSecondaryButton(
+                            text = if (copied) "已复制，粘贴给我即可" else "复制诊断信息",
                             onClick = {
-                                clip.setText(AnnotatedString(
-                                    "dshgo 诊断\n" +
-                                        "入口地址：$url\n" +
-                                        "事件流：" + when (streamMode) {
-                                            "stream" -> "已连接（实时）"
-                                            "poll" -> "轮询模式"
-                                            else -> "未连接"
-                                        } + "\n" +
-                                        "断开原因：" + (streamError ?: "（无）") + "\n" +
-                                        "最近事件：" + (if (lastEventAt > 0) relativeTime(lastEventAt) else "从未收到"),
-                                ))
+                                clipboard.setText(
+                                    AnnotatedString(
+                                        "dshgo 诊断\n" +
+                                            "入口地址：$url\n" +
+                                            "事件流：" + when (streamMode) {
+                                                "stream" -> "已连接（实时）"
+                                                "poll" -> "轮询模式"
+                                                else -> "未连接"
+                                            } + "\n" +
+                                            "断开原因：" + (streamError ?: "（无）") + "\n" +
+                                            "最近事件：" + (if (lastEventAt > 0) relativeTime(lastEventAt) else "从未收到"),
+                                    ),
+                                )
                                 copied = true
                             },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                        ) {
-                            Text(
-                                if (copied) "已复制，粘贴给我即可" else "复制诊断信息",
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                        }
+                            icon = painterResource(if (copied) FnhIcons.Check else FnhIcons.Copy),
+                            height = 36.dp,
+                            tint = if (copied) c.online else c.text,
+                        )
                     }
-                }
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(20.dp))
 
             WidgetDeviceSection()
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(20.dp))
 
             TsTunnelSection()
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(2.dp))
 
+            // ── 安全 ─────────────────────────────────────────────────────────
             SettingsGroupTitle("安全")
             Spacer(Modifier.height(8.dp))
 
@@ -1213,258 +1359,310 @@ fun SettingsSheet(
             // 放在这里而不是塞进通知那块：它和"怎么进这个 App"有关，
             // 和通知无关。设备实际支持什么写在下面 —— 用户选了"仅指纹/人脸"
             // 但这台设备只有人脸时，得让他看得见为什么弹的是人脸。
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
-            ) {
-                Column(Modifier.padding(14.dp)) {
-                    Text(
-                        "解锁方式",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        "打开 App 时怎么验证身份。访问密码始终是根凭据 —— 生物识别只是本机的一道门。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    Spacer(Modifier.height(10.dp))
-                    SegmentedControl(
-                        options = listOf(
-                            "auto" to "自动",
-                            "biometric" to "指纹/人脸",
-                            "credential" to "设备密码",
-                            "none" to "每次输密码",
-                        ),
-                        selected = lockMode,
-                        onSelect = onLockMode,
-                    )
-
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        buildString {
-                            append(
-                                when (lockMode) {
-                                    "biometric" -> "只用指纹或人脸，不给设备密码回退。"
-                                    "credential" -> "只用设备的 PIN / 图案 / 密码。"
-                                    "none" -> "本机不存密码，每次打开都手输 —— 最严的一档。"
-                                    else -> "指纹或人脸优先，没有就用设备密码。"
-                                },
-                            )
-                            if (lockMode != "none") {
-                                append("　这台设备可用：")
-                                append(lockDeviceMethod.ifEmpty { "无" })
-                                if (lockDeviceMethod == "无") {
-                                    // 文案要跟着选项走 —— 选了「设备密码」却说"配好指纹或人脸"，
-                                    // 用户会以为选错了
-                                    append(
-                                        if (lockMode == "credential") "（先去系统设置里设一个 PIN 或图案）"
-                                        else "（配好指纹或人脸后再来）",
-                                    )
-                                }
+            SettingsCard {
+                SettingsHeaderRow(
+                    icon = FnhIcons.Lock,
+                    title = "解锁方式",
+                    subtitle = "打开 App 时怎么验证身份。访问密码始终是根凭据 —— 生物识别只是本机的一道门。",
+                )
+                Spacer(Modifier.height(10.dp))
+                SegmentedControl(
+                    options = listOf(
+                        "auto" to "自动",
+                        "biometric" to "指纹/人脸",
+                        "credential" to "设备密码",
+                        "none" to "每次输密码",
+                    ),
+                    selected = lockMode,
+                    onSelect = onLockMode,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    buildString {
+                        append(
+                            when (lockMode) {
+                                "biometric" -> "只用指纹或人脸，不给设备密码回退。"
+                                "credential" -> "只用设备的 PIN / 图案 / 密码。"
+                                "none" -> "本机不存密码，每次打开都手输 —— 最严的一档。"
+                                else -> "指纹或人脸优先，没有就用设备密码。"
+                            },
+                        )
+                        if (lockMode != "none") {
+                            append("　这台设备可用：")
+                            append(lockDeviceMethod.ifEmpty { "无" })
+                            if (lockDeviceMethod == "无") {
+                                // 文案要跟着选项走 —— 选了「设备密码」却说"配好指纹或人脸"，
+                                // 用户会以为选错了
+                                append(
+                                    if (lockMode == "credential") "（先去系统设置里设一个 PIN 或图案）"
+                                    else "（配好指纹或人脸后再来）",
+                                )
                             }
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                        }
+                    },
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = c.textDim,
+                )
             }
 
             Spacer(Modifier.height(20.dp))
 
             DiagnosticsSection()
 
+            Spacer(Modifier.height(12.dp))
+
+            // ── 更新与版本 ───────────────────────────────────────────────────
             SettingsGroupTitle("更新与版本")
             Spacer(Modifier.height(8.dp))
 
-            // 版本与更新
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
-            ) {
-                Column(Modifier.padding(14.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
+            val updateTag = when {
+                updateChecking -> "检查中"
+                updateNewer && updateLatest != null -> "有新版本"
+                updateCheckFailed -> "检查失败"
+                !updateChecking && updateLatest != null && !updateNewer -> "已是最新"
+                else -> null
+            }
+            val updateTagTint = when {
+                updateChecking -> c.accentSolid
+                updateNewer && updateLatest != null -> c.warn
+                updateCheckFailed -> c.danger
+                !updateChecking && updateLatest != null && !updateNewer -> c.online
+                else -> c.accentSolid
+            }
+            val updateSubtitle = when {
+                updateChecking -> "正在检查新版本…"
+                updateCheckFailed -> "检查失败，请检查网络 · 当前 $currentVersion"
+                else -> "当前 $currentVersion"
+            }
+
+            SettingsCard(padding = PaddingValues(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SettingsBadge(FnhIcons.Download)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 "版本",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.text,
                             )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                when {
-                                    updateChecking -> "正在检查…"
-                                    updateCheckFailed -> "检查失败，请检查网络 · 当前 $currentVersion"
-                                    else -> "当前 $currentVersion"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (updateCheckFailed && !updateChecking) DshColor.Danger
-                                else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            // 插件与 App 各自编号，这里直接把插件读到的那份写出来，
-                            // 免得「到底装的是哪个插件版本」要靠猜。
-                            Text(
-                                "电脑端插件 ${pluginVersion?.ifBlank { null } ?: "未探到"}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            if (updateTag != null) {
+                                Spacer(Modifier.width(6.dp))
+                                GlacierTag(text = updateTag, tint = updateTagTint, fontSize = 9.sp)
+                            }
                         }
-                        TextButton(
-                            onClick = onCheckUpdate,
-                            enabled = !updateChecking,
-                            contentPadding = PaddingValues(horizontal = 10.dp),
-                        ) {
-                            Text("检查更新", style = MaterialTheme.typography.labelMedium)
-                        }
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            updateSubtitle,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = if (updateCheckFailed && !updateChecking) c.danger else c.textDim,
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        // 插件与 App 各自编号，这里直接把插件读到的那份写出来，
+                        // 免得「到底装的是哪个插件版本」要靠猜。
+                        Text(
+                            "电脑端插件 ${pluginVersion?.ifBlank { null } ?: "未探到"}",
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp,
+                            color = c.textFaint,
+                        )
                     }
+                    Spacer(Modifier.width(8.dp))
+                    GlacierSecondaryButton(
+                        text = if (updateChecking) "检查中" else "检查更新",
+                        onClick = onCheckUpdate,
+                        modifier = Modifier.width(92.dp),
+                        height = 38.dp,
+                        enabled = !updateChecking,
+                    )
+                }
 
-                    // 有新版本才占地方 —— 没查到（网络不通）时什么都不说，
-                    // 检查更新失败不该打扰用户。
-                    if (updateNewer && updateLatest != null) {
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                if (updatePhase == "ready") "已下载，等待安装" else "有新版本 $updateLatest",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedButton(
-                                onClick = onInstall,
-                                enabled = updatePhase != "downloading",
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                            ) {
-                                Text(
-                                    when (updatePhase) {
+                // 有新版本才占地方 —— 没查到（网络不通）时什么都不说，
+                // 检查更新失败不该打扰用户。
+                if (updateNewer && updateLatest != null) {
+                    Spacer(Modifier.height(12.dp))
+                    val insetShape = RoundedCornerShape(14.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(insetShape)
+                            .background(c.fieldBg.copy(alpha = if (c.dark) 0.75f else 0.9f))
+                            .border(1.dp, c.accentSolid.copy(alpha = 0.25f), insetShape)
+                            .padding(12.dp),
+                    ) {
+                        Column {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        if (updatePhase == "ready") "已下载，等待安装" else "发现新版本",
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 17.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.text,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        "最新版本 $updateLatest",
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        color = c.textDim,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                GlacierSecondaryButton(
+                                    text = when (updatePhase) {
                                         "downloading" -> "下载中"
                                         "ready" -> "去安装"
                                         "failed" -> "重试"
                                         else -> "下载并安装"
                                     },
-                                    style = MaterialTheme.typography.labelMedium,
+                                    onClick = onInstall,
+                                    enabled = updatePhase != "downloading",
+                                    modifier = Modifier.width(108.dp),
+                                    height = 36.dp,
+                                    tint = if (updatePhase == "downloading") c.textDim else c.accentSolid,
                                 )
                             }
-                        }
 
-                        // 进度条。总长未知时（服务端没给 Content-Length）用不确定态 ——
-                        // 硬凑一个百分比反而是在骗人。
-                        if (updatePhase == "downloading") {
-                            Spacer(Modifier.height(8.dp))
-                            val pct = if (updateTotal > 0) {
-                                ((updateBytes * 100) / updateTotal).toInt().coerceIn(0, 100)
-                            } else {
-                                null
-                            }
-                            if (pct == null) {
-                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            } else {
-                                LinearProgressIndicator(
-                                    progress = { pct / 100f },
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                            Spacer(Modifier.height(4.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Text(
-                                    buildString {
-                                        append(fmtSize(updateBytes))
-                                        if (updateTotal > 0) append(" / ").append(fmtSize(updateTotal))
-                                        if (pct != null) append("　").append(pct).append("%")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(
-                                    onClick = onCancelUpdate,
-                                    contentPadding = PaddingValues(horizontal = 6.dp),
-                                ) {
-                                    Text("取消下载", style = MaterialTheme.typography.labelSmall)
+                            // 进度条。总长未知时（服务端没给 Content-Length）用不确定态 ——
+                            // 硬凑一个百分比反而是在骗人。
+                            if (updatePhase == "downloading") {
+                                Spacer(Modifier.height(10.dp))
+                                val pct = if (updateTotal > 0) {
+                                    ((updateBytes * 100) / updateTotal).toInt().coerceIn(0, 100)
+                                } else {
+                                    null
+                                }
+                                val barModifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                if (pct == null) {
+                                    LinearProgressIndicator(
+                                        modifier = barModifier,
+                                        color = c.accentStart,
+                                        trackColor = c.trackOff,
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        progress = { pct / 100f },
+                                        modifier = barModifier,
+                                        color = c.accentStart,
+                                        trackColor = c.trackOff,
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        buildString {
+                                            append(fmtSize(updateBytes))
+                                            if (updateTotal > 0) append(" / ").append(fmtSize(updateTotal))
+                                            if (pct != null) append("　").append(pct).append("%")
+                                        },
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        color = c.textDim,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    GlacierSecondaryButton(
+                                        text = "取消下载",
+                                        onClick = onCancelUpdate,
+                                        modifier = Modifier.width(92.dp),
+                                        height = 34.dp,
+                                        tint = c.danger,
+                                    )
                                 }
                             }
-                        }
 
-                        updateError?.let { err ->
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                "下载失败：$err",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = DshColor.Danger,
+                            updateError?.let { err ->
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "下载失败：$err",
+                                    fontSize = 11.5.sp,
+                                    lineHeight = 16.sp,
+                                    color = c.danger,
+                                )
+                            }
+
+                            // 应用内下载只是方便，不是唯一的路 —— 装不上时还得能手工兜底
+                            Spacer(Modifier.height(10.dp))
+                            GlacierSecondaryButton(
+                                text = "改用浏览器下载",
+                                onClick = { onDownload(updateApkUrl) },
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 36.dp,
                             )
                         }
-
-                        // 应用内下载只是方便，不是唯一的路 —— 装不上时还得能手工兜底
-                        TextButton(
-                            onClick = { onDownload(updateApkUrl) },
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                        ) {
-                            Text("改用浏览器下载", style = MaterialTheme.typography.labelSmall)
-                        }
                     }
+                }
 
-                    TextButton(
-                        onClick = onPinWidget,
-                        contentPadding = PaddingValues(horizontal = 6.dp),
-                    ) {
-                        Text("把小组件放到桌面", style = MaterialTheme.typography.labelSmall)
-                    }
+                Spacer(Modifier.height(12.dp))
 
-                    // 兜底：查不到版本（GitHub API 在国内经常连不上）或下载装不上时，
-                    // 至少还有一条「拿浏览器去 GitHub 自己看」的路。
-                    TextButton(
-                        onClick = { onDownload(UpdateCheck.RELEASES_PAGE) },
-                        contentPadding = PaddingValues(horizontal = 6.dp),
-                    ) {
-                        Text(
-                            "在浏览器打开 GitHub 更新页",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = DshColor.Accent,
+                if (!updateChecking && updateLatest != null && !updateNewer) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(c.online),
                         )
-                    }
-
-                    if (!updateChecking && updateLatest != null && !updateNewer) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             // 显示本机真实版本号。以前用 $updateLatest，而它是从宿主
                             // `/__dshgo__/info` 的 latestVersion 拿的 —— 宿主没重启就一直是
                             // 旧的 4.4.3，和 BuildConfig 对不上。
                             "已是最新版本（$currentVersion）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = DshColor.Running,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.online,
                         )
-                        // 查得到版本、但你知道有更新的情况确实会存在：镜像有索引延迟，
-                        // GitHub 国内又可能不通。所以给一条永远可用的手工路，
-                        // 而不是让用户对着"已是最新"干瞪眼。
-                        TextButton(
-                            onClick = { onDownload(updateApkUrl) },
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                        ) {
-                            Text("手动下载最新版", style = MaterialTheme.typography.labelSmall)
-                        }
                     }
-
-                    if (updateChecking || updateLatest == null) {
-                        // 一路都没查到 —— 那就别装"已是最新"，直接给手工入口
-                        TextButton(
-                            onClick = { onDownload(updateApkUrl) },
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                        ) {
-                            Text("直接打开下载页", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
+                    // 查得到版本、但你知道有更新的情况确实会存在：镜像有索引延迟，
+                    // GitHub 国内又可能不通。所以给一条永远可用的手工路，
+                    // 而不是让用户对着"已是最新"干瞪眼。
+                    Spacer(Modifier.height(8.dp))
+                    GlacierSecondaryButton(
+                        text = "手动下载最新版",
+                        onClick = { onDownload(updateApkUrl) },
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 38.dp,
+                    )
+                    Spacer(Modifier.height(8.dp))
                 }
+
+                if (updateChecking || updateLatest == null) {
+                    // 一路都没查到 —— 那就别装"已是最新"，直接给手工入口
+                    GlacierSecondaryButton(
+                        text = "直接打开下载页",
+                        onClick = { onDownload(updateApkUrl) },
+                        modifier = Modifier.fillMaxWidth(),
+                        height = 38.dp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+
+                GlacierSecondaryButton(
+                    text = "把小组件放到桌面",
+                    onClick = onPinWidget,
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 38.dp,
+                )
+                Spacer(Modifier.height(8.dp))
+                // 兜底：查不到版本（GitHub API 在国内经常连不上）或下载装不上时，
+                // 至少还有一条「拿浏览器去 GitHub 自己看」的路。
+                GlacierSecondaryButton(
+                    text = "在浏览器打开 GitHub 更新页",
+                    onClick = { onDownload(UpdateCheck.RELEASES_PAGE) },
+                    modifier = Modifier.fillMaxWidth(),
+                    height = 38.dp,
+                    tint = c.accentSolid,
+                )
             }
 
             Spacer(Modifier.height(24.dp))
@@ -1473,37 +1671,15 @@ fun SettingsSheet(
             // 手滑点到的代价太高，也说不清属于哪一类。
             ResetSection(onClearSession = onClearSession)
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Text(
                 "Fnh Go · 直连你自己的电脑 · 界面为 DSH 原生",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = c.textFaint,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-    }
-}
-
-@Composable
-private fun OutlinedActionButton(label: String, tint: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable { onClick() },
-        shape = RoundedCornerShape(12.dp),
-        color = androidx.compose.ui.graphics.Color.Transparent,
-        border = androidx.compose.foundation.BorderStroke(1.dp, tint.copy(alpha = 0.4f)),
-    ) {
-        Text(
-            label,
-            modifier = Modifier.padding(vertical = 14.dp),
-            textAlign = TextAlign.Center,
-            color = tint,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-        )
     }
 }
 
@@ -1513,13 +1689,18 @@ private fun SegmentedControl(
     selected: String,
     onSelect: (String) -> Unit,
 ) {
+    val c = GlacierTheme.colors
+    val groupShape = RoundedCornerShape(14.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .glacierGlass(shape = RoundedCornerShape(18.dp), strong = true, withShadow = false),
+            .clip(groupShape)
+            .background(c.fieldBg)
+            .border(1.dp, c.fieldBorder.copy(alpha = 0.55f), groupShape)
+            .padding(4.dp),
     ) {
         Column(
-            modifier = Modifier.padding(4.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             options.chunked(2).forEach { row ->
@@ -1529,34 +1710,39 @@ private fun SegmentedControl(
                 ) {
                     row.forEach { (value, label) ->
                         val active = value == selected
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .clip(RoundedCornerShape(9.dp))
-                .background(
-                    if (active) Brush.horizontalGradient(listOf(GlacierTheme.colors.accentStart, GlacierTheme.colors.accentEnd))
-                    else androidx.compose.ui.graphics.SolidColor(androidx.compose.ui.graphics.Color.Transparent),
-                )
+                        val shape = RoundedCornerShape(10.dp)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(if (active) Modifier.shadow(4.dp, shape, clip = false) else Modifier)
+                                .clip(shape)
+                                .then(
+                                    if (active) {
+                                        Modifier.background(Brush.horizontalGradient(listOf(c.accentStart, c.accentEnd)))
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .clickable { onSelect(value) }
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
+                                .padding(vertical = 9.dp, horizontal = 6.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (active) {
                                     Icon(
-                                        painterResource(FnhIcons.Check),
+                                        painter = painterResource(FnhIcons.Check),
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        tint = c.onAccent,
                                         modifier = Modifier.size(14.dp),
                                     )
-                                    Spacer(Modifier.size(4.dp))
+                                    Spacer(Modifier.width(4.dp))
                                 }
                                 Text(
                                     label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (active) MaterialTheme.colorScheme.onPrimary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) c.onAccent else c.textDim,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1569,6 +1755,7 @@ private fun SegmentedControl(
         }
     }
 }
+
 
 // ---------------------------------------------------------------------------
 // 平板右栏：尚未选择会话时的占位
@@ -2517,7 +2704,7 @@ private fun visibleRow(
     status == null -> "未检查"
     else -> when (status.level) {
         // TCP 都没通
-        ConnectionProbe.Level.Offline -> status.error.ifEmpty { "连不上" }
+        ConnectionProbe.Level.Offline -> status.error.ifEmpty { "无法连接" }
         // 通了但被闸门挡住：可以连，只是要输访问密码
         ConnectionProbe.Level.Locked -> "可以连接 · 需要密码登录"
         // 插件在应答，但它背后的 dsh web 没起来：该去电脑上开 DSH，不是重装 dshgo
@@ -2671,7 +2858,7 @@ private fun ChannelRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    if (dead) "断联" else statusLine(status, probing),
+                    if (dead) "无法连接" else statusLine(status, probing),
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                     color = if (dead) DshColor.Danger else statusColor(status),
                     maxLines = 1,
@@ -3225,39 +3412,72 @@ private fun autoPickUrl(context: Context, lan: String, tail: String): String {
  */
 @Composable
 private fun ResetSection(onClearSession: () -> Unit) {
+    val c = GlacierTheme.colors
     SettingsGroupTitle("重置")
     Spacer(Modifier.height(8.dp))
     var confirming by remember { mutableStateOf(false) }
     if (confirming) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
-            color = DshColor.DangerSoft,
-            border = androidx.compose.foundation.BorderStroke(
-                1.dp, DshColor.Danger.copy(alpha = 0.3f),
-            ),
-        ) {
-            Column(Modifier.padding(14.dp)) {
-                Text(
-                    "清除后会退回连接页，需要重新握手。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+        SettingsCard {
+            SettingsHeaderRow(
+                icon = FnhIcons.Warning,
+                iconTint = c.danger,
+                title = "确认清除登录与缓存？",
+                subtitle = "清除后会退回连接页，需要重新握手。",
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GlacierSecondaryButton(
+                    text = "取消",
+                    onClick = { confirming = false },
+                    modifier = Modifier.weight(1f),
+                    height = 38.dp,
                 )
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                    TextButton(onClick = { confirming = false }) { Text("取消") }
-                    TextButton(onClick = onClearSession) {
-                        Text("确认清除", color = DshColor.Danger)
-                    }
-                }
+                GlacierSecondaryButton(
+                    text = "确认清除",
+                    onClick = {
+                        confirming = false
+                        onClearSession()
+                    },
+                    modifier = Modifier.weight(1f),
+                    height = 38.dp,
+                    tint = c.danger,
+                )
             }
         }
     } else {
-        OutlinedActionButton(
-            label = "清除登录与缓存",
-            tint = DshColor.Danger,
-            onClick = { confirming = true },
-        )
+        val shape = RoundedCornerShape(20.dp)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .glacierGlass(shape = shape, strong = true, withShadow = false)
+                .clickable { confirming = true }
+                .padding(start = 16.dp, end = 14.dp, top = 13.dp, bottom = 13.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SettingsBadge(FnhIcons.Delete, tint = c.danger)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "清除登录与缓存",
+                        fontSize = 14.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.danger,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "退出当前会话并回到连接页重新握手",
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = c.textDim,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -3391,7 +3611,7 @@ private fun GlacierChannelRow(
             }
             Spacer(Modifier.height(3.dp))
             Text(
-                if (probing) statusLine(status, true) else if (dead) "断联" else statusLine(status, false),
+                if (probing) statusLine(status, true) else if (dead) "无法连接" else statusLine(status, false),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 color = fg,
                 maxLines = 1,
@@ -3525,13 +3745,13 @@ private fun GlacierDeviceSummaryCard(
     val dead = pick.dead && st != null
     val chip = when {
         probing -> "检查中…"
-        dead -> "断联"
+        dead -> "无法连接"
         st == null -> "未检查"
         else -> when (st.level) {
             ConnectionProbe.Level.Online -> "${st.ms} ms"
             ConnectionProbe.Level.Locked -> "需解锁"
             ConnectionProbe.Level.NoUpstream, ConnectionProbe.Level.NoProxy -> "未就绪"
-            ConnectionProbe.Level.Offline -> "连不上"
+            ConnectionProbe.Level.Offline -> "无法连接"
         }
     }
     val meta = listOf(channelLabel(pick.conn.url), "${group.rows.size} 条通道", chip).joinToString(" · ")

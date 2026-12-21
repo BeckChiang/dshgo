@@ -6,6 +6,8 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.os.Build
+import android.os.Process
 import android.util.Log
 import com.dsh.remote.TailscaleVpnService
 import com.dsh.remote.Tunnel
@@ -140,9 +142,16 @@ object TsTunnel {
         if (runCatching { tunUp() }.getOrDefault(false)) return false
         return try {
             val cm = ctx.getSystemService(ConnectivityManager::class.java) ?: return false
-            val network = cm.activeNetwork ?: return false
-            val caps = cm.getNetworkCapabilities(network) ?: return false
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            val self = Process.myUid()
+            val oursAlive = runCatching { TailscaleVpnService.isServiceAlive() }.getOrDefault(false)
+            // 不能只看 activeNetwork：网络切换瞬间旧 VPN 可能还挂在其它 network 上；
+            // 也不能把我们自己尚未建立 TUN 的 VpnService 当成「别人的 VPN」。
+            cm.allNetworks.any { network ->
+                val caps = cm.getNetworkCapabilities(network) ?: return@any false
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@any false
+                // ownerUid 在 API 29+ 为公开字段；低版本没有归属信息，只能以服务存活近似。
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) caps.ownerUid != self else !oursAlive
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "otherVpnActive: ${t.message}")
             false
@@ -171,7 +180,7 @@ object TsTunnel {
         val now = System.currentTimeMillis()
         val last = prefs(ctx).getLong(PREF_REBUILD, 0L)
         if (now - last < 30_000L) return false
-        prefs(ctx).edit().putLong(PREF_REBUILD, now).apply()
+        prefs(ctx).edit().putLong(PREF_REBUILD, now).putLong(PREF_AUTOSTART, now).apply()
         val st = state(ctx)
         com.dshgo.app.data.EventLog.event(ctx, "tunnel", "rebuild: tun missing, state=$st")
         start(ctx)
@@ -199,6 +208,7 @@ object TsTunnel {
      */
     fun autostart(ctx: Context): Boolean {
         if (runCatching { tunUp() }.getOrDefault(false)) {
+            clearError(ctx)
             markEverConnected(ctx)
             return false
         }
@@ -206,9 +216,36 @@ object TsTunnel {
         if (!wantsTunnel(ctx) && !everConnected(ctx)) return false
         val now = System.currentTimeMillis()
         if (now - prefs(ctx).getLong(PREF_AUTOSTART, 0L) < 60_000L) return false
-        prefs(ctx).edit().putLong(PREF_AUTOSTART, now).apply()
+        prefs(ctx).edit().putLong(PREF_AUTOSTART, now).putLong(PREF_REBUILD, now).apply()
         com.dshgo.app.data.EventLog.event(
             ctx, "tunnel", "autostart: tun missing (engine=${engineUp(ctx)})",
+        )
+        start(ctx)
+        return true
+    }
+
+    /**
+     * 网络环境变化（切 Wi-Fi/蜂窝、VPN 让出槽位、其它 VPN 关闭）时主动补检。
+     *
+     * 比看门狗（最长 60s）更快，同时用两个时间戳共同节流，避免同一拍被
+     * recover/ensure/autostart 各启动一次。返回是否真的发起了启动。
+     */
+    fun recoverOnNetworkChange(ctx: Context, reason: String): Boolean {
+        if (runCatching { tunUp() }.getOrDefault(false)) {
+            clearError(ctx)
+            markEverConnected(ctx)
+            return false
+        }
+        if (!wantsTunnel(ctx) && !everConnected(ctx)) return false
+        if (needsConsent(ctx) != null) return false
+        if (otherVpnActive(ctx)) return false
+        val now = System.currentTimeMillis()
+        val p = prefs(ctx)
+        val last = maxOf(p.getLong(PREF_REBUILD, 0L), p.getLong(PREF_AUTOSTART, 0L))
+        if (now - last < 4_000L) return false
+        p.edit().putLong(PREF_REBUILD, now).putLong(PREF_AUTOSTART, now).apply()
+        com.dshgo.app.data.EventLog.event(
+            ctx, "tunnel", "recover($reason): tun missing, engine=${engineUp(ctx)}",
         )
         start(ctx)
         return true
@@ -243,7 +280,7 @@ object TsTunnel {
         return when {
             tun -> "隧道只接入本应用，不影响其它 App；与系统 Tailscale 不能同时开。"
             otherVpnActive(ctx) ->
-                "隧道没启动：手机已有其它 VPN（如 Clash）在运行，Android 同一时间只允许一条 VPN。先停掉它，再回来点「启用隧道」。"
+                "隧道待命：手机已有其它 VPN（如 Clash）占用唯一的 VPN 通道，本应用不会与它同时抢建。Android 同一时间只允许一条 VpnService；要共存请让其它代理改用代理模式（HTTP/SOCKS，不走 VPN）或把 Tailscale 放到路由器上。其它 VPN 关闭或切换网络后会自动重连。"
             needsConsent(ctx) != null ->
                 "隧道没启动：Android 只允许一个 VPN，用过别的 VPN 后要把授权还回来。点「管理」授权，之后会自动重连。"
             !engineUp(ctx) -> "隧道没启动。出门（蜂窝 / 别人的 Wi-Fi）时点「管理」启动；同一网段可不用。"

@@ -34,6 +34,9 @@
     <!-- 会话列表：工作区胶囊、行分割线、余额标签 -->
     <color name="wg_pill_bg">#FFF2F4F8</color>
     <color name="wg_pill_text">#FF10141C</color>
+    <color name="wg_refresh_bg">#FFEDF2FF</color>
+    <color name="wg_refresh_border">#FFB9CBFF</color>
+    <color name="wg_refresh_text">#FF3158D6</color>
     <color name="wg_divider">#FFEDF0F5</color>
     <color name="wg_balance_label">#FF98A1B0</color>
     <!-- 未选中的工作区胶囊文字；选中的用 wg_pill_text -->

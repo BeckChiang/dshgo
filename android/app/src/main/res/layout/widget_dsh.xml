@@ -68,18 +68,40 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- 手动刷新：点一下强制拉一次快照 -->
-        <!-- 触控区 36dp：保持好点，同时把顶部一行的高度收窄一些。 -->
-        <ImageView
+        <!-- 手动刷新：带图标与文字的独立胶囊，点一下检查隧道并强制拉快照。 -->
+        <LinearLayout
             android:id="@+id/widget_refresh"
-            android:layout_width="36dp"
-            android:layout_height="36dp"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
             android:layout_gravity="center_vertical"
             android:layout_marginEnd="4dp"
+            android:background="@drawable/widget_refresh_bg"
+            android:clickable="true"
             android:contentDescription="@string/widget_refresh_desc"
-            android:padding="9dp"
-            android:scaleType="centerInside"
-            android:src="@drawable/ic_widget_refresh" />
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="9dp"
+            android:paddingEnd="10dp">
+
+            <ImageView
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:importantForAccessibility="no"
+                android:scaleType="centerInside"
+                android:src="@drawable/ic_widget_refresh_tint" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:includeFontPadding="false"
+                android:singleLine="true"
+                android:text="@string/widget_refresh_label"
+                android:textColor="@color/wg_refresh_text"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <!-- 余额：只显示数字，不带货币符号与「余额」标签 -->
         <TextView

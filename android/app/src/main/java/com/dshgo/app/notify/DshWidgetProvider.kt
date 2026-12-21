@@ -87,12 +87,10 @@ class DshWidgetProvider : AppWidgetProvider() {
             )
             return
         }
-        // 点右上角刷新：先把缓存画一遍（立刻有反应），再强制拉新数据。
+        // 点右上角刷新：先显示检查中，检查/拉起隧道后再强制拉新数据，结果写在底部。
         if (intent.action == ACTION_REFRESH) {
-            Toast.makeText(ctx, "正在刷新小组件…", Toast.LENGTH_SHORT).show()
-            val cached = WidgetStateStore.load(ctx)
-            if (cached != null) pushAll(ctx, SessionWatcher.summary.value, cached)
-            WidgetRefresher.refresh(ctx, force = true)
+            Toast.makeText(ctx, "正在检查隧道并刷新…", Toast.LENGTH_SHORT).show()
+            WidgetRefresher.manualRefresh(ctx)
             return
         }
         // 翻页：会话页 ↔ 工作区页。点鲸鱼或「返回」都走这里。
@@ -358,9 +356,11 @@ class DshWidgetProvider : AppWidgetProvider() {
                 else -> ""
             }
             // 用户要求精简：不写具体地址，只写「走的是哪条通道」+ 状态。
-            val footer = listOf(channel.ifEmpty { host.substringBefore(':') }, status, pricing)
-                .filter { it.isNotEmpty() }
-                .joinToString(" · ")
+            // 手动刷新时优先显示「检查隧道/拉取会话/刷新结果」，过期后回到常规通道状态。
+            val footer = WidgetRefresher.manualFooter(ctx)
+                ?: listOf(channel.ifEmpty { host.substringBefore(':') }, status, pricing)
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" · ")
 
             return WidgetViewSpec(
                 balanceVisible = showBalance,

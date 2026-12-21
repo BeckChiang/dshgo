@@ -219,6 +219,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     /** 上一次「探测后发现 Tailscale 不通、自动重建隧道」的时间，用来节流。 */
     private var lastTunnelRebuildTry = 0L
+    /** 网络环境变化后的统一探测/隧道恢复任务与代次。 */
+    private var envJob: Job? = null
+    private var envGeneration = 0
 
     /** 宿主的解锁 cookie 名（`lib/auth.mjs` 的 `UNLOCK_COOKIE`）。同名才能在通道间搬运。 */
     private val UNLOCK_COOKIE = "dshgo-unlock"
@@ -579,27 +582,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         // 没有更合适的再原地重连，并且保留滚动位置。
         NetWatcher.attach(this) {
             runOnUiThread {
-                // 换网（或回到前台发现网络已变）后不再「盲选旧地址直接 reload」：
-                // 先并发探测所有已知设备，有能连的就自动连；一个能连的都没有时，
-                // 再用 UDP/TCP 主动发现找电脑，拿到新地址后探测并自动连接。
-                if (!NetWatcher.hasUsableNetwork(this)) {
-                    EventLog.event(this, "route", "net changed: offline, skip auto")
-                    if (ui.screen == Screen.Connections && !ui.connecting) {
-                        val down = ui.connections.associate {
-                            it.url to ConnectionProbe.Status(error = "当前没有可用网络")
-                        }
-                        ui = ui.copy(connStatuses = down, probing = false, probingUrls = emptySet())
-                    }
-                    return@runOnUiThread
-                }
-                setManualRoute(false)
-                runCatching { SessionWatcher.onNetworkAvailable() }
-                scheduleAutoConnect("network")
+                onNetworkEnvironmentChanged("network")
             }
         }
     }
 
     override fun onStop() {
+        envJob?.cancel()
+        envGeneration++
         autoConnectJob?.cancel()
         autoConnectGeneration++
         NetWatcher.detach()
@@ -1498,11 +1488,103 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: android.net.Network) {
-            // 系统刚切换网络，底层的地址很可能已经变了。
-            // 这也是唯一让「手动选择」失效的时机：换网络了，原来的选择不再有意义。
+            // 系统刚切换网络：底层的地址、可用的 VPN 通道都可能已经变了。
             setManualRoute(false)
-            com.dshgo.app.notify.SessionWatcher.onNetworkAvailable()
-            handler.postDelayed({ autoPickAddress() }, 1500)
+            onNetworkEnvironmentChanged("net-available")
+        }
+    }
+
+    /**
+     * 网络环境变化的唯一入口：断网 → 立即把所有通道置为无法连接；
+     * 有网 → 主动探测全部连接并回填列表、尝试恢复/拉起内嵌隧道，
+     * 隧道建立期间自动补探两轮，最后再交给自动选路。
+     */
+    private fun onNetworkEnvironmentChanged(reason: String, retry: Int = 0) {
+        if (isFinishing || isDestroyed) return
+        envJob?.cancel()
+        envGeneration++
+        val gen = envGeneration
+        setManualRoute(false)
+        runCatching { com.dshgo.app.notify.SessionWatcher.onNetworkAvailable() }
+        val recovering = runCatching { TsTunnel.recoverOnNetworkChange(this, reason) }.getOrDefault(false)
+        EventLog.event(this, "route", "net env reason=$reason retry=$retry recoverTunnel=$recovering")
+        val list = ConnectionStore.all(this)
+        val activeId = ConnectionStore.activeId(this)
+        if (!NetWatcher.hasUsableNetwork(this)) {
+            autoConnectJob?.cancel()
+            autoConnectGeneration++
+            val down = list.associate { it.url to ConnectionProbe.Status(error = "当前没有可用网络") }
+            ui = ui.copy(
+                connections = list,
+                activeConnId = activeId,
+                connStatuses = down,
+                probing = false,
+                probingUrls = emptySet(),
+            )
+            EventLog.event(this, "route", "net env offline: list marked unreachable")
+            return
+        }
+        if (list.isEmpty()) return
+        ui = ui.copy(
+            connections = list,
+            activeConnId = activeId,
+            probingUrls = list.map { it.url }.toSet(),
+        )
+        envJob = lifecycleScope.launch {
+            delay(if (retry > 0) 0L else 300L)
+            if (!isActive || gen != envGeneration) return@launch
+            val appCtx = applicationContext
+            val cm = CookieManager.getInstance()
+            val cookieOf: (String) -> String? = { url ->
+                runCatching { cm.getCookie(url) }.getOrNull()
+            }
+            val statuses = try {
+                ConnectionProbe.probeAll(ConnectionStore.all(appCtx), cookieOf, PhysicalNet.lanNetwork(appCtx))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyMap()
+            }
+            if (!isActive || gen != envGeneration) return@launch
+            statuses.forEach { (url, st) ->
+                EventLog.event(
+                    appCtx, "probe",
+                    "net ${hostOf(url)} level=${st.level} ms=${st.ms} id=${st.deviceId.ifEmpty { "-" }}",
+                )
+            }
+            runCatching { ConnectionStore.rememberDeviceIds(this@MainActivity, statuses) }
+            val movedByDevice = runCatching {
+                statuses.values.filter {
+                    it.level != ConnectionProbe.Level.Offline && it.deviceId.isNotBlank()
+                }.sumOf { st ->
+                    ConnectionStore.applyReported(appCtx, st.deviceId, st.lanUrls, st.tailUrls)
+                }
+            }.getOrDefault(0)
+            val movedByUrl = runCatching { ConnectionStore.reconcileDevices(this@MainActivity, statuses) }
+                .getOrDefault(0)
+            if (movedByUrl + movedByDevice > 0) {
+                EventLog.event(appCtx, "conn", "net env address moved x${movedByUrl + movedByDevice}")
+            }
+            val refreshedList = ConnectionStore.all(appCtx)
+            ui = ui.copy(
+                connections = refreshedList,
+                activeConnId = ConnectionStore.activeId(appCtx),
+                connStatuses = statuses,
+                probing = false,
+                probingUrls = emptySet(),
+            )
+            val rebuilt = maybeRebuildTunnel(statuses)
+            val wants = TsTunnel.wantsTunnel(appCtx)
+            val pendingTunnel = wants && !TsTunnel.otherVpnActive(appCtx) &&
+                (!TsTunnel.tunUp() || !TsTunnel.isRunning(appCtx))
+            if ((rebuilt || recovering || pendingTunnel) && retry < 2) {
+                handler.postDelayed({
+                    if (gen == envGeneration && !isFinishing && !isDestroyed) {
+                        onNetworkEnvironmentChanged("tunnel-wait", retry + 1)
+                    }
+                }, 4_200L)
+            }
+            scheduleAutoConnect("net:$reason", 250L)
         }
     }
 
@@ -2150,6 +2232,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private fun maybeRebuildTunnel(statuses: Map<String, ConnectionProbe.Status>): Boolean {
         if (!TsTunnel.wantsTunnel(this)) return false
         if (TsTunnel.tunUp()) return false
+        if (TsTunnel.otherVpnActive(this)) return false
         val tailDead = statuses.entries.any { (url, st) ->
             AutoRoute.isTailscaleUrl(url) && st.level == ConnectionProbe.Level.Offline
         }

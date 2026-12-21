@@ -87,8 +87,7 @@ class WatchService : Service() {
                 override fun onAvailable(network: android.net.Network) {
                     // 切网络（家里 → 蜂窝 / 先开了别的 VPN）后隧道最容易掉，
                     // 这里立刻补一次自动拉起，别等 15 s 那一拍。
-                    runCatching { TsTunnel.autostart(this@WatchService) }
-                    runCatching { TsTunnel.ensureTunnel(this@WatchService) }
+                    runCatching { TsTunnel.recoverOnNetworkChange(this@WatchService, "default-network") }
                     runCatching { SessionWatcher.onNetworkAvailable() }
                     com.dshgo.app.data.EventLog.event(this@WatchService, "net", "default network changed")
                     runCatching { WidgetRefresher.refresh(this@WatchService, force = true) }

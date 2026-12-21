@@ -22,6 +22,9 @@
     <!-- 会话列表：深色下胶囊用比卡片略亮的灰，分割线压到几乎看不见 -->
     <color name="wg_pill_bg">#FF1E2531</color>
     <color name="wg_pill_text">#FFE9EDF6</color>
+    <color name="wg_refresh_bg">#FF1C2B4A</color>
+    <color name="wg_refresh_border">#FF3D5C9E</color>
+    <color name="wg_refresh_text">#FFA8C8FF</color>
     <color name="wg_divider">#FF232A36</color>
     <color name="wg_balance_label">#FF7C8698</color>
     <color name="wg_chip_text">#FFA8B2C4</color>
