@@ -1614,17 +1614,15 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 runCatching { UpdateCheck.check(this@MainActivity, BuildConfig.VERSION_NAME, force) }
                     .getOrNull()
             }
-            if (r == null) {
-                // 手动检查要给出失败反馈；后台检查保持静默，不打扰用户。
-                if (force) ui = ui.copy(updateChecking = false, updateCheckFailed = true)
-                return@launch
-            }
+            val failed = r == null || r.unknown
+            // 所有更新源都没查到时不能显示「已是最新」；手动检查给出失败反馈，
+            // 后台自动检查保持静默，下次启动会再试。
             ui = ui.copy(
-                updateLatest = r.latest,
-                updateNewer = r.newer,
-                updateApkUrl = r.apkUrl,
+                updateLatest = r?.latest,
+                updateNewer = r?.newer ?: false,
+                updateApkUrl = r?.apkUrl ?: UpdateCheck.APK_URL,
                 updateChecking = false,
-                updateCheckFailed = false,
+                updateCheckFailed = force && failed,
             )
         }
     }

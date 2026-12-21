@@ -5,14 +5,17 @@ import com.dshgo.app.Prefs
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
  * 检查有没有新版本。
  *
- * **多源。** GitHub 国内经常访问不了，所以清单优先走 jsDelivr 镜像
- * （`cdn.jsdelivr.net/gh/…@latest/version.json`），失败再回落 GitHub 的 release 接口。
- * APK 同理：镜像优先，官方兜底。两条路都不通也不算「出错」，只是「不知道」。
+ * **多源。** 版本清单优先读仓库里的 `version.json`（jsDelivr 分支镜像、raw GitHub、
+ * Release 固定资产三个入口），再并行参考 jsDelivr 标签元数据、npm 镜像与 GitHub
+ * Release API，最后取**真正最新**的那个版本。各源并行请求、总预算 12 秒，某个源挂了
+ * 不会把整个检查拖住。APK 统一下载 GitHub 固定资产 `FnhGo-latest.apk`。
  *
  * 三条原则：
  *
@@ -70,6 +73,20 @@ object UpdateCheck {
         "https://api.github.com/repos/BeckChiang/dshgo/releases/latest"
 
     /**
+     * 真正的版本清单：仓库根目录的 `version.json`，每次发版跟着提交一起更新。
+     *
+     * jsDelivr 的 tag 元数据与 npm 镜像都出现过长时间滞后（页面还停在旧版本），
+     * 于是手机明明装了旧版却显示「已是最新」。清单直接从发布分支/Release 读取，
+     * 发版时再主动 purge jsDelivr 的这条 URL，最新版本就不再受第三方索引延迟影响。
+     */
+    private const val MANIFEST_CDN =
+        "https://cdn.jsdelivr.net/gh/BeckChiang/dshgo@fnh-go/version.json"
+    private const val MANIFEST_RAW =
+        "https://raw.githubusercontent.com/BeckChiang/dshgo/fnh-go/version.json"
+    private const val MANIFEST_RELEASE =
+        "https://github.com/BeckChiang/dshgo/releases/latest/download/version.json"
+
+    /**
      * npmmirror（阿里托管的 npm 国内镜像）上的包元数据。
      *
      * 为什么需要第三个源：jsDelivr 对**分支**的缓存能拖到 12 小时，连 purge 都
@@ -123,46 +140,75 @@ object UpdateCheck {
             }
         }
 
-        // 所有源都问一遍，取**最大的那个版本号**。
-        //
-        // 不"第一个成功就返回"：某个源可能因为缓存落后好几个版本，先问它就会
-        // 把新版本挡掉。取最大值既能让快的源立刻生效，也不怕慢的源拖后腿。
-        //
-        // jsDelivr 的 tag 列表放在第一位 —— 它最不容易失手（见 JSDELIVR_META 的说明）。
-        val candidates = listOfNotNull(
-            runCatching { fetchFromJsDelivrTags() }.getOrNull(),
-            runCatching { fetchFromNpmMirror() }.getOrNull(),
-            // ★ 版本号从 GitHub 拿到，但下载地址仍然给**镜像**。
-            //
-            // 实测踩过：GitHub 的 api 能通、release 资源却连不上（国内网络下
-            // 两者经常一个通一个不通），于是"能查到新版本、却下载失败"。
-            // 镜像标签 dist-v<版本> 每次发布都会建，所以任何来源拿到的版本号
-            // 都能拼出镜像地址。
-            runCatching { fetchLatestTag() }.getOrNull()?.let(::tagToVersion)
-                ?.let { it to cdnApk(it) },
+        // 所有源**并行**问一遍，取最大的那个版本号。慢源或失效源不会挡住其它源；
+        // 任何一个源返回的版本号都必须经过版本解析与 isNewer 比较，不能直接信字符串。
+        val tasks = listOf<Callable<Pair<String, String>?>>(
+            Callable { runCatching { fetchManifest(MANIFEST_CDN) }.getOrNull() },
+            Callable { runCatching { fetchManifest(MANIFEST_RAW, bust = true) }.getOrNull() },
+            Callable { runCatching { fetchManifest(MANIFEST_RELEASE) }.getOrNull() },
+            Callable {
+                runCatching { fetchLatestTag() }.getOrNull()?.let(::tagToVersion)
+                    ?.let { it to cdnApk(it) }
+            },
+            Callable { runCatching { fetchFromJsDelivrTags() }.getOrNull() },
+            Callable { runCatching { fetchFromNpmMirror() }.getOrNull() },
         )
-        // ★ 必须用 isNewer 逐段比数字，**不能** maxByOrNull { it.first }。
-        //
-        // 字符串比较会得出 "4.0.6" > "4.0.10"（因为 '6' > '1'）—— 于是就算
-        // GitHub 那条路拿到了 4.0.10，取最大值这里也会挑回 4.0.6。
-        // 单元测试里专门有 isNewer("3.10.0","3.9.0") 防这个坑，结果调用处我自己忘了用。
-        val best = candidates.reduceOrNull { a, b -> if (isNewer(b.first, a.first)) b else a }
-        val latest = best?.first
+        val candidates = mutableListOf<Pair<String, String>>()
+        val pool = Executors.newFixedThreadPool(tasks.size) { runnable ->
+            Thread(runnable, "update-check").apply { isDaemon = true }
+        }
+        try {
+            pool.invokeAll(tasks, 12, TimeUnit.SECONDS).forEach { future ->
+                val hit = runCatching { if (future.isCancelled) null else future.get() }.getOrNull()
+                if (hit != null) candidates += hit
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+        val latest = pickLatest(candidates)?.first
         // ★ 版本号可以来自任何源，但下载地址统一走 releases/latest 的固定资产。
-        //   镜像地址（jsDelivr dist 分支）已经不再发布，留着只会 404。
         val apkUrl = APK_URL
 
-        prefs.setLastUpdateCheckAt(now)
-        if (latest != null) prefs.setLastKnownLatest(latest)
-
-        // 查失败时保留上一次的结果，总比什么都不显示强
-        val effective = latest ?: prefs.lastKnownLatest()
+        if (latest != null) {
+            prefs.setLastUpdateCheckAt(now)
+            prefs.setLastKnownLatest(latest)
+        }
+        // 所有源都没查到时返回「不知道」(latest = null)，不拿旧缓存冒充最新：
+        // 手动检查会显示「检查失败」，自动检查保持静默并在下次启动时重试。
         return Result(
-            latest = effective,
-            newer = effective != null && isNewer(effective, currentVersion),
+            latest = latest,
+            newer = latest != null && isNewer(latest, currentVersion),
             apkUrl = apkUrl,
         )
     }
+
+    /**
+     * 从发布清单 `version.json` 读取版本号。清单版本号是版本的事实来源；
+     * 下载地址仍统一用 [APK_URL]，不信任清单里可能过期的旧镜像地址。
+     */
+    private fun fetchManifest(url: String, bust: Boolean = false): Pair<String, String>? {
+        val full = if (bust) "$url?t=${System.currentTimeMillis()}" else url
+        val req = Request.Builder()
+            .url(full)
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            val v = manifestVersion(resp.body?.string().orEmpty()) ?: return null
+            return v to APK_URL
+        }
+    }
+
+    /** 从 `version.json` 文本里解析版本号（纯字符串解析，方便 JVM 单测）。 */
+    internal fun manifestVersion(body: String): String? {
+        val m = Regex(""""version"\s*:\s*"([^"]+)"""").find(body) ?: return null
+        return tagToVersion(m.groupValues[1])
+    }
+
+    /** 各源候选里取真正最新的版本；平手保留先出现的清单源。 */
+    internal fun pickLatest(candidates: List<Pair<String, String>>): Pair<String, String>? =
+        candidates.reduceOrNull { a, b -> if (isNewer(b.first, a.first)) b else a }
 
 
     /**

@@ -36,4 +36,35 @@ class UpdateSelectionTest {
         assertEquals("4.0.7", pickBest(listOf("4.0.7")))
         assertEquals(null, pickBest(emptyList()))
     }
+
+    @Test
+    fun `发布清单能解析当前版本号`() {
+        val body = """{"version":"4.6.6-beck","apk":"https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk"}"""
+        assertEquals("4.6.6-beck", UpdateCheck.manifestVersion(body))
+        assertEquals("4.6.6-beck", UpdateCheck.manifestVersion("""{"version": "v4.6.6-beck"}"""))
+        assertEquals(null, UpdateCheck.manifestVersion("""{"apk":"x"}"""))
+        assertEquals(null, UpdateCheck.manifestVersion("not json"))
+    }
+
+    @Test
+    fun `清单源能压过滞后的镜像版本`() {
+        // 实际踩坑：jsDelivr 标签索引停在 4.6.2-beck、npm 镜像停在 4.4.3，
+        // 只差 GitHub API 一条路；清单源拿到新版时必须胜出。
+        val picked = UpdateCheck.pickLatest(
+            listOf(
+                "4.6.6-beck" to UpdateCheck.APK_URL,
+                "4.6.2-beck" to "stale-jsdelivr",
+                "4.4.3" to "stale-npm",
+            ),
+        )
+        assertEquals("4.6.6-beck", picked?.first)
+        assertEquals(UpdateCheck.APK_URL, picked?.second)
+        assertEquals(
+            "4.6.6-beck",
+            UpdateCheck.pickLatest(
+                listOf("4.4.3" to "x", "4.6.2-beck" to "y", "4.6.6-beck" to "z"),
+            )?.first,
+        )
+        assertEquals(null, UpdateCheck.pickLatest(emptyList()))
+    }
 }

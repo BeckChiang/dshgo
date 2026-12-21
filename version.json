@@ -1,6 +1,6 @@
 {
-  "version": "4.6.5-beck",
+  "version": "4.6.6-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "4.6.5 冰川珠贝实验版：新设备自动选路默认关闭；每台设备最多两个地址（局域网 + 隧道）并可区分角色、配齐后隐藏添加入口；切网/插件回报时保护已配置隧道不被覆盖或隐藏，并修复 172.16–31 局域网识别；隧道在其它 VPN（如 Clash 的 VPN 模式）占用时保持待命、不抢占，关闭后自动重连（5.0 待验收确认）"
+  "notes": "4.6.6 冰川珠贝实验版：修复「检查不到更新」——版本检查新增发版清单 version.json 三个入口（jsDelivr 分支镜像 / raw GitHub / Release 资产）并并行查询，不再依赖长期滞后的 jsDelivr 标签索引与 npm 镜像；手动检查在所有源都失败时明确提示失败，不再把旧缓存显示成已是最新（5.0 待验收确认）"
 }
