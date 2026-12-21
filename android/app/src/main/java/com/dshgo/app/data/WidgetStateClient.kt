@@ -5,6 +5,7 @@ import android.net.Network
 import android.os.Build
 import android.webkit.CookieManager
 import com.dshgo.app.Prefs
+import com.dshgo.app.tunnel.TsTunnel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -35,8 +36,8 @@ object WidgetStateClient {
     private const val PATH = "/__dshgo__/widget/state"
 
     /**
-     * 小组件要显示当前工作区的**全部**会话，不再每区截 5 条。
-     * 服务端支持 `sessions=all`（列表可滚动，按工作区取全部有标题会话）；
+     * 小组件要显示当前工作区按宿主侧栏顺序排在前面的会话：服务端收到 `sessions=all`
+     * 后会按工作区最多返回 10 条有标题会话（不再像旧版那样把全部历史都塞进响应）。
      * 旧宿主不认这个值时会退回默认上限，不会报错。
      */
     private const val SESSIONS_QUERY = "sessions=all"
@@ -97,14 +98,19 @@ object WidgetStateClient {
                 .getString("last_ok_base", "").orEmpty()
         }.getOrDefault("")
         val wifi = runCatching { AutoRoute.onWifi(ctx) }.getOrDefault(false)
+        val allCandidates = WidgetDevice.channels(ctx)
+        // 默认只从局域网/普通地址拉取；内嵌隧道只有在确实已建立（tunUp）时才作为候选。
+        // 这里只读状态，不拉起隧道 —— 刷新小组件不应该唤醒 VPN。
+        val tunnelUp = runCatching { TsTunnel.tunUp() }.getOrDefault(false)
         val bases = WidgetChannelPolicy.order(
-            WidgetDevice.channels(ctx),
+            WidgetChannelPolicy.usable(allCandidates, tunnelUp),
             wifi = wifi,
             lastOkBase = lastOk,
         )
         if (bases.isEmpty()) {
-            EventLog.event(ctx, "widget", "no-candidates")
-            return@withContext Result.Failed("未配置入口地址")
+            val reason = if (allCandidates.isNotEmpty()) "隧道未启动" else "未配置入口地址"
+            EventLog.event(ctx, "widget", "no-candidates ($reason)")
+            return@withContext Result.Failed(reason)
         }
         // 小组件失败以前完全静默：用户只看到「未连接」，日志里一个字都没有，
         // 根本分不清是地址没配、网络不通还是端点报错。每次尝试都落一条。

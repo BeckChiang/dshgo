@@ -63,51 +63,37 @@ class WidgetRefreshPolicyTest {
     }
 
     @Test
-    fun `失败提示只在隧道确实没起来时才提隧道`() {
-        assertEquals("", WidgetRefreshPolicy.failureHint(tunnelUp = true, otherVpnActive = true, wantsTunnel = true))
-        assertEquals("其它 VPN 占用隧道", WidgetRefreshPolicy.failureHint(tunnelUp = false, otherVpnActive = true, wantsTunnel = true))
-        assertEquals("隧道未连接", WidgetRefreshPolicy.failureHint(tunnelUp = false, otherVpnActive = false, wantsTunnel = true))
-        assertEquals("隧道未启用", WidgetRefreshPolicy.failureHint(tunnelUp = false, otherVpnActive = false, wantsTunnel = false))
-    }
-
-    @Test
     fun `手动刷新成功只报实际走通的通道`() {
         assertEquals(
             "已刷新 · 局域网",
             WidgetRefreshPolicy.manualResultText(
-                WidgetRefresher.Outcome.Ok, "局域网", lastError = "超时", hint = "其它 VPN 占用隧道",
+                WidgetRefresher.Outcome.Ok, "局域网", lastError = "超时",
             ),
         )
         assertEquals(
             "已刷新 · 隧道",
-            WidgetRefreshPolicy.manualResultText(WidgetRefresher.Outcome.Ok, "隧道", "", ""),
+            WidgetRefreshPolicy.manualResultText(WidgetRefresher.Outcome.Ok, "隧道", ""),
         )
-        assertEquals("已刷新", WidgetRefreshPolicy.manualResultText(WidgetRefresher.Outcome.Ok, "", "", ""))
+        assertEquals("已刷新", WidgetRefreshPolicy.manualResultText(WidgetRefresher.Outcome.Ok, "", ""))
     }
 
     @Test
-    fun `手动刷新失败先报真实原因再括号补充隧道状态`() {
-        assertEquals(
-            "刷新失败 · 超时（其它 VPN 占用隧道）",
-            WidgetRefreshPolicy.manualResultText(
-                WidgetRefresher.Outcome.Offline, "", lastError = "超时", hint = "其它 VPN 占用隧道",
-            ),
-        )
+    fun `手动刷新失败只报真实原因不再让未启动的隧道背锅`() {
         assertEquals(
             "刷新失败 · 连不上",
-            WidgetRefreshPolicy.manualResultText(
-                WidgetRefresher.Outcome.Offline, "", lastError = "连不上", hint = "",
-            ),
+            WidgetRefreshPolicy.manualResultText(WidgetRefresher.Outcome.Offline, "", lastError = "连不上"),
+        )
+        assertEquals(
+            "刷新失败 · 超时",
+            WidgetRefreshPolicy.manualResultText(WidgetRefresher.Outcome.Offline, "", lastError = "超时"),
         )
         assertEquals(
             "需要解锁",
-            WidgetRefreshPolicy.manualResultText(
-                WidgetRefresher.Outcome.Locked, "", lastError = "需要解锁", hint = "隧道未启用",
-            ),
+            WidgetRefreshPolicy.manualResultText(WidgetRefresher.Outcome.Locked, "", lastError = "需要解锁"),
         )
         assertEquals(
             "刷新失败 · 未完成",
-            WidgetRefreshPolicy.manualResultText(WidgetRefresher.Outcome.Unknown, "", "", ""),
+            WidgetRefreshPolicy.manualResultText(WidgetRefresher.Outcome.Unknown, "", ""),
         )
     }
 }

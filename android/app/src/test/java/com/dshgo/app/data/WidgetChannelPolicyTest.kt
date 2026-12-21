@@ -55,6 +55,22 @@ class WidgetChannelPolicyTest {
     }
 
     @Test
+    fun `默认只保留局域网和普通地址隧道未启动时不参与候选`() {
+        val channels = listOf(lan, tunnel, other)
+        assertEquals(listOf(lan, other), WidgetChannelPolicy.usable(channels, tunnelUp = false))
+        assertEquals(channels, WidgetChannelPolicy.usable(channels, tunnelUp = true))
+        // 仅有隧道地址且隧道没起来时没有可用候选，不能拿 100.x 去白等超时。
+        assertEquals(emptyList<WidgetChannelPolicy.Candidate>(), WidgetChannelPolicy.usable(listOf(tunnel), tunnelUp = false))
+    }
+
+    @Test
+    fun `WiFi 下隧道未启动时候选只剩局域网不会被隧道挤占预算`() {
+        val usable = WidgetChannelPolicy.usable(listOf(tunnel, other, lan), tunnelUp = false)
+        val ordered = WidgetChannelPolicy.order(usable, wifi = true, lastOkBase = tunnel.url)
+        assertEquals(listOf(lan.url, other.url), ordered.map { it.url })
+    }
+
+    @Test
     fun `首选通道拿大头后续候选保留回退时间`() {
         assertEquals(listOf(8500L), WidgetChannelPolicy.attemptBudgets(1))
         assertEquals(listOf(6000L, 2500L), WidgetChannelPolicy.attemptBudgets(2))

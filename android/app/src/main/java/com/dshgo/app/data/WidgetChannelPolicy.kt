@@ -31,6 +31,17 @@ object WidgetChannelPolicy {
     }
 
     /**
+     * 只保留当前网络下真正有意义的候选通道。
+     *
+     * 默认只走局域网/普通地址：本应用的内嵌隧道没建立时（没开过、用户停用、
+     * 或被 Clash 等其它 VPN 占着槽位），100.x 地址一定连不上，留在候选里只会
+     * 白等一条超时并把一次本可成功的局域网刷新拖慢。只有隧道确实已建立
+     * （[tunnelUp] 为 true）时才把隧道地址加入候选；小组件刷新本身从不拉起隧道。
+     */
+    fun usable(candidates: List<Candidate>, tunnelUp: Boolean): List<Candidate> =
+        if (tunnelUp) candidates else candidates.filter { it.role != ROLE_TUNNEL }
+
+    /**
      * 按当前物理网络与角色排序；同一优先级内把上次成功的地址放最前。
      *
      * - Wi‑Fi/以太网可用：局域网 → 隧道 → 其它；

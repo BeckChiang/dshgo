@@ -93,7 +93,12 @@ class DshWidgetProvider : AppWidgetProvider() {
             val periodic = intent.action == WidgetRefreshScheduler.ACTION_PERIODIC_REFRESH
             if (periodic) WidgetRefreshScheduler.ensureScheduled(ctx)
             val app = ctx.applicationContext
-            // 广播返回后系统随时可能回收进程：必须 goAsync 持住，直到本轮（含补跑）收尾。
+            // 广播只负责「踢一脚」：真正抓取、失败退避、补跑都在 WidgetRefresher 自己的
+            // 应用级协程里，广播绝不等完整刷新链（旧版周期等 8 秒、看门狗等 12 秒，
+            // 一遇后台慢请求就超过系统约 10 秒的广播超时 → ANR）。
+            // goAsync 只短暂持住进程，最多 BROADCAST_GRACE_MS，让通常亚秒级的局域网
+            // 请求能在进程被回收前收尾；超过这个时间的部分继续在进程内跑，
+            // 由常驻前台服务或下一拍兜底闹钟接着完成。
             val pending = goAsync()
             periodicScope.launch {
                 try {
@@ -102,11 +107,7 @@ class DshWidgetProvider : AppWidgetProvider() {
                     runCatching { WidgetRefresher.tick(app) }
                     val job = WidgetRefresher.refresh(app, force = !periodic)
                         ?: WidgetRefresher.activeJob()
-                    job?.let {
-                        // 周期任务等 8 秒、看门狗最多等 12 秒（抓取自身 9 秒预算），
-                        // 之后放行系统避免 ANR；后续补跑由 AlarmManager 的下一拍接手。
-                        withTimeoutOrNull(if (periodic) 8_000L else 12_000L) { it.join() }
-                    }
+                    job?.let { withTimeoutOrNull(BROADCAST_GRACE_MS) { it.join() } }
                 } catch (_: Throwable) {
                     // 广播回调绝不能让异常逃逸
                 } finally {
@@ -125,16 +126,20 @@ class DshWidgetProvider : AppWidgetProvider() {
             )
             return
         }
-        // 点右上角刷新：先直接走当前通道强制拉新数据，失败才尝试拉起隧道重试，结果写在底部。
+        // 点右上角刷新：强制拉一次最新快照（默认只走局域网/普通地址，不拉起隧道），结果写在底部。
         if (intent.action == ACTION_REFRESH) {
             Toast.makeText(ctx, "正在刷新小组件…", Toast.LENGTH_SHORT).show()
             val pending = goAsync()
-            val job = WidgetRefresher.manualRefresh(ctx)
             periodicScope.launch {
                 try {
-                    // 直连抓取最多 9 秒 + 失败后等隧道最多 3.8 秒 + 隧道重试最多 9 秒
-                    // （再留出强制补跑余量）：30 秒足够；期间进程不会因调用栈返回而被回收。
-                    withTimeoutOrNull(30_000L) { job.join() }
+                    // 旧版在这里等满 30 秒（直连 + 拉起隧道 + 重试），后台一点就 ANR。
+                    // 现在只短暂持住进程；整条刷新链即使没在宽限内结束，也继续在
+                    // WidgetRefresher 的应用级协程里跑完并写终稿。启动刷新（写偏好 +
+                    // 重绘 RemoteViews）也放到 IO 线程，onReceive 只弹 Toast 后立刻返回。
+                    val job = runCatching { WidgetRefresher.manualRefresh(ctx) }.getOrNull()
+                    job?.let { withTimeoutOrNull(BROADCAST_GRACE_MS) { it.join() } }
+                } catch (_: Throwable) {
+                    // 广播回调绝不能让异常逃逸
                 } finally {
                     runCatching { pending.finish() }
                 }
@@ -198,7 +203,7 @@ class DshWidgetProvider : AppWidgetProvider() {
 
     companion object {
 
-        /** 周期广播里用来等待拉取结束的作用域（进程级，避免持着 goAsync 跑主线程）。 */
+        /** 广播触发刷新后的收尾作用域（进程级，避免持着 goAsync 在主线程等待/重绘）。 */
         private val periodicScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         /** 工作区 id 的 extra 名。 */
@@ -218,6 +223,15 @@ class DshWidgetProvider : AppWidgetProvider() {
 
         /** 点右上角刷新：强制拉一次快照，跳过节流。 */
         private const val ACTION_REFRESH = "com.dshgo.app.widget.REFRESH"
+
+        /**
+         * 广播接收器用 goAsync 持住进程的宽限上限。
+         *
+         * Android 对广播接收器的超时约 10 秒，旧版周期广播等 8 秒、看门狗等 12 秒、
+         * 手动刷新等 30 秒，后台网络稍慢必被判定 ANR。这里只等 4 秒：正常的局域网
+         * 刷新通常 1 秒内完成；更慢的部分不在广播里等，避免拖垮主线程/系统调度。
+         */
+        private const val BROADCAST_GRACE_MS = 4_000L
 
         /** 延迟重绘列表的显式广播（只重发 data-changed，不重新拉网络）。 */
         private const val ACTION_REDRAW_LISTS = "com.dshgo.app.widget.REDRAW_LISTS"

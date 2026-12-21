@@ -68,11 +68,6 @@ object WidgetRefresher {
     private var lastStartAt = 0L
     /** 手动刷新的序号：连点刷新时只允许最后一次写底部终稿，避免旧任务收尾盖掉新任务。 */
     private val manualSeq = java.util.concurrent.atomic.AtomicLong(0L)
-    /** 隧道正在恢复时的迟到重试：等 TUN 起来后再拉，避免一次早到的失败把卡片钉在「未连接」。 */
-    private var tunnelRetryJob: Job? = null
-    private var tunnelRetryCount = 0
-    private const val TUNNEL_RETRY_DELAY_MS = 5_000L
-    private const val TUNNEL_RETRY_MAX = 4
 
     /**
      * 连续失败次数，用来做退避。
@@ -227,32 +222,6 @@ object WidgetRefresher {
         return msg
     }
 
-    /**
-     * 直连拉取已经失败后，才尝试把内嵌隧道从「未建立」拉到「已建立」。
-     *
-     * 三个前提缺一不可：用户启用过隧道、没有别的 VPN 占着系统唯一的 VPN 槽位、
-     * 并且授权仍在。满足时等最多 3.8 s；只有隧道真的从无到有才返回 true，
-     * 调用方据此再走一轮隧道拉取。其它 VPN 占用时这里立即返回 false，
-     * 绝不会为了等隧道白等，更不会因此把已经成功的局域网请求判成失败。
-     */
-    private fun bringUpTunnelForManual(ctx: Context): Boolean {
-        if (runCatching { TsTunnel.tunUp() }.getOrDefault(false)) return false
-        if (runCatching { TsTunnel.otherVpnActive(ctx) }.getOrDefault(false)) return false
-        if (!runCatching { TsTunnel.wantsTunnel(ctx) }.getOrDefault(false)) return false
-        if (runCatching { TsTunnel.needsConsent(ctx) }.getOrNull() != null) return false
-        runCatching { TsTunnel.recoverOnNetworkChange(ctx, "widget-refresh") }
-        val deadline = System.currentTimeMillis() + 3_800L
-        while (System.currentTimeMillis() < deadline) {
-            if (runCatching { TsTunnel.tunUp() }.getOrDefault(false)) return true
-            try {
-                Thread.sleep(250L)
-            } catch (_: InterruptedException) {
-                break
-            }
-        }
-        return runCatching { TsTunnel.tunUp() }.getOrDefault(false)
-    }
-
     /** 跑完一条刷新链（含失败期间被强制排队的补跑），返回整条链的最终结果。 */
     private suspend fun awaitRefreshChain(app: Context, force: Boolean): Outcome {
         var job: Job? = refresh(app, force = force) ?: synchronized(this) { inFlight }
@@ -267,14 +236,14 @@ object WidgetRefresher {
     }
 
     /**
-     * 小组件「刷新」按钮：先直接走当前通道（局域网通常第一步就成功），
-     * 只有确实失败时才考虑把隧道拉起来重试一次，最后按真实结果写底部终态。
+     * 小组件「刷新」按钮：默认只走局域网/普通地址，只有内嵌隧道此刻确实已建立
+     * 才会顺带尝试隧道候选；刷新本身绝不拉起隧道，也不会为未启动的隧道空等/重试。
      *
-     * 旧流程无论直连能不能通都先检查隧道，隧道被别的 VPN 占着时就把
-     * 「其它 VPN 占用，隧道待命」写进底栏，看起来像局域网也失败了；而且检查期间
-     * 底栏先停在「正在检查隧道…」，用户点刷新后要干等。现在直连优先，隧道只是失败后的备选。
+     * 旧流程在局域网失败后会主动拉起隧道并再等最多 3.8 s + 9 s，还让广播接收器
+     * goAsync 等满 30 s —— 后台一卡就被系统判 ANR。现在整条链在应用级协程里跑完，
+     * 广播只短暂持住进程（见 DshWidgetProvider），不再把刷新时长转嫁给广播。
      *
-     * 返回的 Job 在整条链真正写出终态后才结束，供 provider 的 goAsync 持住进程。
+     * 返回的 Job 在整条链真正写出终态后才结束。
      */
     fun manualRefresh(ctx: Context): Job {
         val app = ctx.applicationContext
@@ -282,17 +251,7 @@ object WidgetRefresher {
         writeManual(app, "刷新中 · 正在拉取会话…")
         DshWidgetProvider.update(app, SessionWatcher.summary.value)
         return scope.launch {
-            var outcome = awaitRefreshChain(app, force = true)
-            if (outcome == Outcome.Offline && seq == manualSeq.get() &&
-                WidgetDevice.url(app).isNotBlank() && bringUpTunnelForManual(app)
-            ) {
-                if (seq == manualSeq.get()) {
-                    writeManual(app, "直连未通 · 正在经隧道重试…")
-                    DshWidgetProvider.update(app, SessionWatcher.summary.value)
-                    ScheduleWidgetProvider.update(app)
-                }
-                outcome = awaitRefreshChain(app, force = true)
-            }
+            val outcome = awaitRefreshChain(app, force = true)
             if (seq == manualSeq.get()) {
                 writeManual(app, manualResultText(app, outcome))
                 DshWidgetProvider.update(app, SessionWatcher.summary.value)
@@ -307,14 +266,7 @@ object WidgetRefresher {
             widgetPrefs(ctx).getString("last_ok_base", "").orEmpty()
         }
         val kind = if (outcome == Outcome.Ok) runCatching { ConnectionLabel.kindFor(base) }.getOrDefault("") else ""
-        val hint = if (outcome == Outcome.Offline) {
-            WidgetRefreshPolicy.failureHint(
-                tunnelUp = runCatching { TsTunnel.tunUp() }.getOrDefault(false),
-                otherVpnActive = runCatching { TsTunnel.otherVpnActive(ctx) }.getOrDefault(false),
-                wantsTunnel = runCatching { TsTunnel.wantsTunnel(ctx) }.getOrDefault(false),
-            )
-        } else ""
-        return WidgetRefreshPolicy.manualResultText(outcome, kind, lastError, hint)
+        return WidgetRefreshPolicy.manualResultText(outcome, kind, lastError)
     }
 
     /** 当前是否有在飞请求；供 provider 的 goAsync 等待（refresh 返回 null 表示已排队到它上面）。 */
@@ -345,7 +297,7 @@ object WidgetRefresher {
      * 1) 隧道抖动时一次拉取可能挂很久，`inFlight` 一直活着；
      * 2) 只有「拉取结束」才会重绘，而它不结束就永远不重绘，于是底栏一直显示开始那一刻的
      *    「检查中…」——即便 [statusText] 早就能给出「超时」也不会自己刷。
-     * 所以这里做两件事：超过 20 s 在飞就放弃，并且每一拍都重绘一次。
+     * 所以这里做两件事：超过看门狗预算（约 9 s）在飞就放弃，并且每一拍都重绘一次。
      */
 
     /**
@@ -461,27 +413,6 @@ object WidgetRefresher {
     }
 
     /**
-     * 小组件拉取时隧道可能还在握手/重建（切网、App 刚回前台、TUN 刚被拉起）。
-     * 若用户要过隧道而它尚未就绪，几秒后补拉一次；最多补几次，等到 TUN 建立
-     * 回调或下一次手动刷新会立刻恢复，不会无休止地打网络。
-     */
-    private fun scheduleTunnelRetry(app: Context) {
-        val want = runCatching { TsTunnel.wantsTunnel(app) }.getOrDefault(false)
-        val up = runCatching { TsTunnel.tunUp() }.getOrDefault(false)
-        val other = runCatching { TsTunnel.otherVpnActive(app) }.getOrDefault(false)
-        if (!want || up || other) return
-        synchronized(this) {
-            if (tunnelRetryJob?.isActive == true || tunnelRetryCount >= TUNNEL_RETRY_MAX) return
-            tunnelRetryCount++
-            tunnelRetryJob = scope.launch {
-                delay(TUNNEL_RETRY_DELAY_MS)
-                synchronized(this@WidgetRefresher) { tunnelRetryJob = null }
-                refresh(app, force = true)
-            }
-        }
-    }
-
-    /**
      * 拉一次快照并重绘所有小组件实例。
      *
      * @param force true 时跳过节流（用户点了工作区胶囊，必须立刻看到结果）。
@@ -544,9 +475,6 @@ object WidgetRefresher {
                             lastState?.let { _state.value = it }
                             lastOutcome = Outcome.Ok
                             failStreak = 0
-                            tunnelRetryCount = 0
-                            runCatching { tunnelRetryJob?.cancel() }
-                            tunnelRetryJob = null
                             lastError = ""
                             lastOkBase = result.base
                             lastOkAt = System.currentTimeMillis()
@@ -581,7 +509,6 @@ object WidgetRefresher {
                                 lastOutcome = Outcome.Offline
                                 // 所有候选都连不上：电脑可能换了网段（DHCP 续租、路由器重启）。
                                 runCatching { com.dshgo.app.data.NetScan.scanIfDue(app) }
-                                scheduleTunnelRetry(app)
                             }
                             persistOutcome(app)
                         }

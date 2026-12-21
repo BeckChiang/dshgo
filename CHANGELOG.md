@@ -1,5 +1,30 @@
 # 更新记录
 
+## App 5.0.4 / 插件 2.1.14 — 2026-12-21（小组件刷新 ANR、默认局域网与每区 10 条会话）
+
+修复反馈：「小组件会一直卡刷新，软件不在后台似乎就无法正常刷新」「即使软件在后台也会刷新失败，偶尔显示 502，要软件刚好在前台才正常」「默认优先从局域网拉取，隧道只是偶尔会启动」。versionCode `138`、versionName `5.0.4`；电脑端插件同步升级到 `2.1.14`，更新 App 后需重启 `dsh web` 才会加载新的状态端点上限。
+
+### 根因
+- **广播生命周期被刷新链拖住**：`DshWidgetProvider` 的周期/看门狗/手动刷新广播用 `goAsync()` 等完整刷新任务结束（旧上限分别 8s / 12s / 30s），一轮失败刷新光网络预算就要 8.5s，再叠加冷启动与调度超过系统约 10 秒的广播超时 → 进程被 ANR；后台请求稍慢就会反复卡在「刷新中」。
+- **隧道地址未启动也被探测**：`WidgetStateClient.fetch` 把 `WidgetDevice.channels()` 的所有地址都交给排序，而 `WidgetChannelPolicy.order` 在 Wi‑Fi 下仍会把 100.x 隧道地址排在局域网之后作为候选，即使内嵌隧道根本没建立；局域网一次超时后还要再白等隧道超时。手动刷新还有 `bringUpTunnelForManual()` 主动拉起隧道并再等一轮，自动刷新也有隧道迟到重试。
+- **会话列表与日志读取偏重**：`sessions=all` 会把每个工作区的全部有标题会话都放进响应（实测 body 约 190KB），冷构建时标题快照与完整日志读取拖慢 PC 端点，后台手机更容易等到超时或命中瞬时 502；后台预热队列还会在响应构建期间抢日志读取。
+
+### 修复
+- **`DshWidgetProvider.kt`**：周期/看门狗/手动刷新广播的 `goAsync()` 宽限统一收紧为 `BROADCAST_GRACE_MS = 4_000L`，广播只负责触发，超过宽限的部分继续在 `WidgetRefresher` 应用级协程里完成并写终稿；手动刷新改为在 IO 协程里启动（写偏好、重绘 RemoteViews 不再占主线程），`onReceive` 弹完 Toast 立即返回。
+- **`WidgetStateClient.kt` / `WidgetChannelPolicy.kt`**：新增 `usable(candidates, tunnelUp)`；`fetch` 用 `TsTunnel.tunUp()` 只读判断，未建立隧道时过滤所有 `tunnel` 角色候选，仅当隧道确实已连接才允许隧道地址参与排序。只剩隧道地址而隧道未启动时直接失败为「隧道未启动」，不再拿 100.x 去白等超时。
+- **`WidgetRefresher.kt` / `WidgetRefreshPolicy.kt`**：删除 `bringUpTunnelForManual()`、`scheduleTunnelRetry()` 及隧道重试计数/任务，自动与手动刷新都不再拉起隧道、不等待隧道握手；`manualResultText()` 去掉隧道提示参数与 `failureHint()`，成功只报实际通道，失败只报真实原因。
+- **电脑端 `lib/widget-state.mjs`**：
+  - `sessions=all` 每工作区最多返回 `ALL_SESSIONS_LIMIT = 10` 条有标题会话，保持宿主顺序（运行中/固定优先的 `byRecency` 规则不变）；为凑满 10 条最多读取 `ALL_SESSION_CANDIDATES = 60` 条标题快照，工作区历史再长也不会整份搬运。
+  - 小组件展示与活跃补扫继续共享 `HEAVY_BUDGET = 24` 条完整日志预算，全量展示只对前 `HEAVY_CANDIDATES = 12` 条读重指标，其余走缓存/轻量路径。
+  - 新增 `buildsActive` 构建计数：状态构建期间暂停后台预热队列 `pumpWarmQueue()`，构建结束后再恢复，避免预热和本地/远程响应抢同一批会话日志。
+- **测试**：新增 `WidgetChannelPolicyTest` 候选过滤用例，更新 `WidgetRefreshPolicyTest` 终稿文案断言与 `test/widget-state.test.mjs` 的 10 条上限、顺序、预算用例。
+
+### 验证
+- Android 单元测试 `:app:testDebugUnitTest`：**17 个测试类、101 项全部通过**，0 失败 0 错误。
+- 插件测试 `node --test test/*.test.mjs`：**41 项全部通过**（auth 17 / discovery 2 / proxy 10 / version 5 / widget-state 7）。
+- Release 构建 `:app:assembleRelease` 成功：`com.beck.dshgo`、versionCode `138` / versionName `5.0.4`、targetSdk 35；APK 11,993,941 字节（约 11.44 MB），签名证书 SHA-256 `123c5b5acb05fbcb65f7205dc886e896e7f0d41edb8532d2db0e7482ec118f48`（与 5.0.3 同一证书，可覆盖安装），APK SHA-256 `ef0660000001f3d466a97b7b86aaeb179e095991e248c7b7a30bb45fe4f5df57`。
+- **未进行真机回归**：构建时 `adb devices` 无已连接设备，本轮未安装到手机；请覆盖安装 5.0.4 并重启 `dsh web` 加载插件 2.1.14 后，在开启 Clash（隧道未启动）时点小组件刷新，确认底栏直接报局域网/真实原因且不再 ANR；再验证后台亮屏、息屏、划掉 App 后的刷新与「日志与诊断」里的 `widget | try lan:...` 记录。
+
 ## App 5.0.3 — 2026-12-21（小组件手动刷新误报 VPN/隧道占用修复）
 
 修复反馈：「点击小组件刷新按键，显示正在刷新，然后还是显示『刷新失败，其他 VPN 占用，隧道待命』，是否通道选择不准确」。versionCode `137`、versionName `5.0.3`；**仅 App 侧改动**，DSH 插件版本仍为 `2.1.13`，无需重装或重启插件。

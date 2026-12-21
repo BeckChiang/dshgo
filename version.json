@@ -1,6 +1,6 @@
 {
-  "version": "5.0.3",
+  "version": "5.0.4",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "Fnh Go 5.0.3：修复小组件手动刷新误报「其它 VPN 占用、隧道待命」。刷新先直连当前网络最合适的通道（Wi‑Fi/以太网优先局域网，蜂窝优先 Tailscale），首选通道拿主要时间预算，失败才尝试拉起隧道重试；Clash 等其它 VPN 占用隧道不再拖累局域网直连，状态提示改为真实原因。仅 App 侧改动，插件仍为 2.1.13。"
+  "notes": "Fnh Go 5.0.4：修复小组件刷新卡顿/ANR 与后台刷新不稳定。广播等待上限收紧到 4 秒，刷新不再主动拉起隧道；默认只走局域网/普通地址，仅当内嵌隧道已建立时才使用隧道地址；每个工作区最多显示 10 条有标题会话且保持原顺序，电脑端减少会话日志重读并在构建期间暂停后台预热。插件同步升级到 2.1.14，需重启 dsh web。"
 }

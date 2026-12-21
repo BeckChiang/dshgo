@@ -101,15 +101,18 @@ test('visibleSessionIds 是侧栏可见会话的全集，不受 limit 与后台�
   );
 });
 
-test('allSessions 返回工作区全部有标题会话，不受 sessionLimit 截断', async () => {
+test('allSessions 每工作区最多返回 10 条有标题会话且保持原排序', async () => {
   const records = Array.from({ length: 15 }, (_, i) => record(`s-${i + 1}`, `会话 ${i + 1}`));
-  records.push(record('s-empty-title', ''));
+  // 空标题会话夹在中间：必须跳过，并由后面的有标题会话补足第 10 条。
+  records.splice(2, 0, record('s-empty-title', ''));
   const limited = await buildWidgetState(services(records), { sessionLimit: 2 });
   assert.equal(limited.workspaces[0].sessions.length, 2, '默认仍按 limit 截断');
   const all = await buildWidgetState(services(records), { sessionLimit: 2, allSessions: true });
   const ws = all.workspaces[0];
-  assert.equal(ws.sessions.length, 15, 'allSessions 返回全部有标题会话');
-  assert.deepEqual(ws.sessions.map((s) => s.id), records.slice(0, 15).map((r) => r.header.id));
+  assert.equal(ws.sessions.length, 10, 'allSessions 每个工作区最多返回 10 条');
+  const expected = records.filter((r) => r.__title !== '').slice(0, 10).map((r) => r.header.id);
+  assert.deepEqual(ws.sessions.map((s) => s.id), expected, '顺序仍是宿主侧栏顺序，空标题跳过');
+  assert.ok(ws.sessions.every((s) => s.id !== 's-empty-title'));
   assert.equal(ws.sessionCount, 16, 'sessionCount 仍是工作区全部真实会话数');
 });
 
@@ -173,7 +176,7 @@ test('activeSessions 汇总最近一小时有活动的会话，跨工作区且�
   assert.equal(fresh.activeSessions.find((s) => s.id === 'b-1').summary, '完成后的新答案', 'fresh 必须绕过缓存拿最新摘要');
 });
 
-test('allSessions 冷构建完整读取日志的会话数有上限，不随历史总数膨胀', async () => {
+test('allSessions 冷构建最多返回 10 条且完整读取日志的会话数仍有上限', async () => {
   // 以前全量列表会给前 64 条逐一重放整份日志；工作区历史一长，首次构建就超过手机 7 秒请求超时。
   const records = Array.from({ length: 60 }, (_, i) => record(`budget-${i}`, `会话 ${i}`));
   const svc = services(records);
@@ -193,7 +196,7 @@ test('allSessions 冷构建完整读取日志的会话数有上限，不随历�
     };
   };
   const state = await buildWidgetState(svc, { sessionLimit: 5, allSessions: true, fresh: true });
-  assert.equal(state.workspaces[0].sessions.length, 60, '列表本身仍然返回全部会话');
+  assert.equal(state.workspaces[0].sessions.length, 10, '工作区历史再多也只返回前 10 条有标题会话');
   assert.ok(reads <= 24, `单次构建最多完整读 24 条日志，实际 ${reads}`);
   assert.ok(state.workspaces[0].sessions[0].summary !== null, '排在前面的会话仍带完整摘要');
 });

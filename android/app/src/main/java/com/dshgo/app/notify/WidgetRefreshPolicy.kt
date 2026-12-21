@@ -44,30 +44,16 @@ object WidgetRefreshPolicy {
     }
 
     /**
-     * 拉取失败时给小组件的那句补充说明。
-     *
-     * 只在隧道确实没起来时才提隧道；隧道本来就走不通（例如别的 VPN 占着坑）时，
-     * 只要局域网直连成功就完全不出现这段字，更不会把失败归到隧道头上。
-     */
-    fun failureHint(tunnelUp: Boolean, otherVpnActive: Boolean, wantsTunnel: Boolean): String = when {
-        tunnelUp -> ""
-        otherVpnActive -> "其它 VPN 占用隧道"
-        wantsTunnel -> "隧道未连接"
-        else -> "隧道未启用"
-    }
-
-    /**
      * 手动刷新的最终底栏文案。
      *
-     * 成功时只报实际走通的通道；失败时先报真实原因（超时 / 连不上 / 需要解锁），
-     * 隧道提示只能作为括号里的补充，不再出现「刷新失败 · 其它 VPN 占用，隧道待命」这种
-     * 让人以为局域网也没救的说法。
+     * 成功时只报实际走通的通道；失败时只报真实原因（超时 / 连不上 / 需要解锁）。
+     * 刷新默认只走局域网，未建立的隧道既不参与候选也不该替局域网失败背锅，
+     * 所以不再追加「其它 VPN 占用隧道 / 隧道未启用」这类括号提示。
      */
     fun manualResultText(
         outcome: WidgetRefresher.Outcome,
         channelKind: String,
         lastError: String,
-        hint: String,
     ): String = when (outcome) {
         WidgetRefresher.Outcome.Ok -> {
             val kind = channelKind.trim()
@@ -78,9 +64,7 @@ object WidgetRefreshPolicy {
             val reason = lastError.trim().ifBlank {
                 if (outcome == WidgetRefresher.Outcome.Unknown) "未完成" else "未知原因"
             }
-            val suffix = hint.trim()
-            val base = "刷新失败 · $reason"
-            if (suffix.isEmpty()) base else "$base（$suffix）"
+            "刷新失败 · $reason"
         }
     }
 }
