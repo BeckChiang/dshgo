@@ -1,6 +1,6 @@
 {
-  "version": "5.0.2",
+  "version": "5.0.3",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "Fnh Go 5.0.2：桌面小组件与电脑端插件协同优化。App 侧全局绕过系统 HTTP 代理直连局域网/Tailscale，瞬时 502/503/504 原地重试，失败后指数退避；后台亮屏约 15 秒、息屏约 60 秒刷新并由系统闹钟兜底，不再卡在「刷新中」。插件 2.1.13 为会话日志重读设 12 条/24 条预算、过期缓存先返回后台再补、响应缓存缩短到 4 秒，构建不再越用越慢。"
+  "notes": "Fnh Go 5.0.3：修复小组件手动刷新误报「其它 VPN 占用、隧道待命」。刷新先直连当前网络最合适的通道（Wi‑Fi/以太网优先局域网，蜂窝优先 Tailscale），首选通道拿主要时间预算，失败才尝试拉起隧道重试；Clash 等其它 VPN 占用隧道不再拖累局域网直连，状态提示改为真实原因。仅 App 侧改动，插件仍为 2.1.13。"
 }

@@ -1,9 +1,7 @@
 package com.dshgo.app.data
 
 import android.content.Context
-import android.net.ConnectivityManager
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.os.Build
 import android.webkit.CookieManager
 import com.dshgo.app.Prefs
@@ -12,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
@@ -93,28 +92,43 @@ object WidgetStateClient {
         // 通道独立检查：小组件不等 App 的当前入口，自己按 TCP 可达性排一遍。
         // 用户在 App 里「明明连着」，小组件却因为挑了另一条（比如在外网挑局域网）
         // 报「未连接」—— 这是最常被吐槽的那个不一致。
-        val bases = orderByLastOk(ctx, WidgetDevice.candidates(ctx))
+        val lastOk = runCatching {
+            ctx.getSharedPreferences("dshgo_widget", Context.MODE_PRIVATE)
+                .getString("last_ok_base", "").orEmpty()
+        }.getOrDefault("")
+        val wifi = runCatching { AutoRoute.onWifi(ctx) }.getOrDefault(false)
+        val bases = WidgetChannelPolicy.order(
+            WidgetDevice.channels(ctx),
+            wifi = wifi,
+            lastOkBase = lastOk,
+        )
         if (bases.isEmpty()) {
             EventLog.event(ctx, "widget", "no-candidates")
             return@withContext Result.Failed("未配置入口地址")
         }
         // 小组件失败以前完全静默：用户只看到「未连接」，日志里一个字都没有，
         // 根本分不清是地址没配、网络不通还是端点报错。每次尝试都落一条。
-        EventLog.event(ctx, "widget", "try " + bases.joinToString(",") { short(it) })
+        EventLog.event(ctx, "widget", "try " + bases.joinToString(",") { "${it.role}:${short(it.url)}" })
         // 解锁 cookie 是按 host 存的：在隧道那条地址上解过锁，切到局域网这条就没有，
         // 小组件于是回「需要解锁」，而 App 里点进去是直通的（用户最早报的 R11 同源）。
         // 同一台电脑的两条通道本来就该共用一份凭据，这里先把它搬过去。
-        runCatching { carryUnlockCookie(bases) }
+        runCatching { carryUnlockCookie(bases.map { it.url }) }
 
         var realFailure: Result.Failed? = null
         var lastFailure: Result = Result.Failed("未配置入口地址")
-        for (base in bases) {
-            // 不在同一条坏路上重试：502/503/504 是当前路由/网关给的，说明这条候选此刻不可用，
-            // 立刻换下一条（局域网优先，失败再走隧道）。同一地址原地重试只会让刷新多卡 1 秒多。
-            val r = fetchOne(ctx, base, fresh)
+        val budgets = WidgetChannelPolicy.attemptBudgets(bases.size)
+        for ((index, candidate) in bases.withIndex()) {
+            val base = candidate.url
+            val budget = budgets[index]
+            // 每条候选只拿自己那一份时间：首条（尤其是别的 VPN 占着时走不通的隧道地址）
+            // 即使挂住，也会在预算耗尽时被取消并把剩余时间让给下一条。
+            val r = withTimeoutOrNull(budget) { fetchOne(ctx, base, fresh) } ?: run {
+                EventLog.event(ctx, "widget", "timeout ${budget}ms ${candidate.role}:${short(base)}")
+                Result.Failed("超时")
+            }
             when (r) {
                 is Result.Ok -> {
-                    EventLog.event(ctx, "widget", "ok ${short(base)} ${r.raw.length}b")
+                    EventLog.event(ctx, "widget", "ok ${candidate.role}:${short(base)} ${r.raw.length}b")
                     return@withContext r
                 }
                 // 锁着说明地址是通的，换一条也一样会被锁，直接返回
@@ -125,7 +139,7 @@ object WidgetStateClient {
                 is Result.Failed -> {
                     lastFailure = r
                     if (realFailure == null && !isTransient(r.message)) realFailure = r
-                    EventLog.event(ctx, "widget", "fail ${short(base)} ${r.message.take(60)}")
+                    EventLog.event(ctx, "widget", "fail ${candidate.role}:${short(base)} ${r.message.take(60)}")
                 }
             }
         }
@@ -174,19 +188,6 @@ object WidgetStateClient {
     /** 日志里只写 host:port，别把整条 URL 塞进事件流水。 */
     private fun short(base: String): String =
         base.removePrefix("http://").removePrefix("https://").trimEnd('/')
-
-    /**
-     * 上次成功的那条通道排最前：Wi-Fi 下局域网排第一，但隧道其实才是通的（或反过来）时，
-     * 不必每拍都先等首选地址 2 秒连接超时再回退。不再额外做 TCP 探活，真实 HTTP 请求本身就是验证。
-     */
-    private fun orderByLastOk(ctx: Context, bases: List<String>): List<String> {
-        val lastOk = runCatching {
-            ctx.getSharedPreferences("dshgo_widget", Context.MODE_PRIVATE)
-                .getString("last_ok_base", "").orEmpty()
-        }.getOrDefault("")
-        if (lastOk.isBlank() || lastOk !in bases) return bases
-        return listOf(lastOk) + bases.filter { it != lastOk }
-    }
 
     /** 单条地址的抓取 + 解锁重试。 */
     private suspend fun fetchOne(ctx: Context, base: String, fresh: Boolean = false): Result = withContext(Dispatchers.IO) {
@@ -291,21 +292,11 @@ object WidgetStateClient {
      * 绑定到 Wi-Fi/以太网（退而求其次蜂窝）的 socketFactory 可以绕开 VPN 直连。
      */
     private fun physicalClient(ctx: Context): OkHttpClient? {
-        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
-        fun caps(n: Network): NetworkCapabilities? = cm.getNetworkCapabilities(n)
-        val networks = runCatching { cm.allNetworks.toList() }.getOrDefault(emptyList())
-        val net = networks.firstOrNull { n ->
-            val c = caps(n) ?: return@firstOrNull false
-            !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                (c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || c.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))
-        } ?: networks.firstOrNull { n ->
-            val c = caps(n) ?: return@firstOrNull false
-            !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-        } ?: return null
+        // 与连接探测共用同一套「选物理网卡」规则（排除 VPN、优先 Wi‑Fi/以太网、退而求其次蜂窝），
+        // 避免两处对可用网卡的判断不一致。
+        val net = PhysicalNet.preferredNetwork(ctx) ?: return null
         physicalCache?.let { (cachedNet, cached) -> if (cachedNet == net) return cached }
-        val built = client.newBuilder()
-            .socketFactory(net.socketFactory)
-            .build()
+        val built = PhysicalNet.boundClient(client, net)
         physicalCache = net to built
         return built
     }

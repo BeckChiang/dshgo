@@ -462,7 +462,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
             // 隧道刚建立：切网/冷启动时小组件的那次拉取可能早于 TUN 就绪而失败，
             // TUN 一旦可用立刻强制刷新一次，避免“明明能连上，卡片却写着未连接”。
             try {
-                com.dshgo.app.notify.WidgetRefresher.INSTANCE.refresh(ctx.getApplicationContext(), true, null);
+                com.dshgo.app.notify.WidgetRefresher.INSTANCE.refresh(ctx.getApplicationContext(), true);
             } catch (Throwable ignored) {}
             return new libtailscale.ParcelFileDescriptor() {
                 @Override public int detach() throws Exception {

@@ -66,7 +66,8 @@ object WidgetRefresher {
     private var pendingForce = false
     @Volatile
     private var lastStartAt = 0L
-    private var pendingManualTunnel: String? = null
+    /** 手动刷新的序号：连点刷新时只允许最后一次写底部终稿，避免旧任务收尾盖掉新任务。 */
+    private val manualSeq = java.util.concurrent.atomic.AtomicLong(0L)
     /** 隧道正在恢复时的迟到重试：等 TUN 起来后再拉，避免一次早到的失败把卡片钉在「未连接」。 */
     private var tunnelRetryJob: Job? = null
     private var tunnelRetryCount = 0
@@ -226,61 +227,94 @@ object WidgetRefresher {
         return msg
     }
 
-    /** 手动刷新前先检查/拉起隧道；返回底部要显示的一句话。 */
-    private fun manualTunnelCheck(ctx: Context): String {
-        fun connectedText(): String {
-            val st = runCatching { TsTunnel.state(ctx) }.getOrDefault("")
-            return if (st == "Running") "隧道已连接" else "隧道已建立"
-        }
-        if (runCatching { TsTunnel.tunUp() }.getOrDefault(false)) return connectedText()
-        if (runCatching { TsTunnel.otherVpnActive(ctx) }.getOrDefault(false)) return "其它 VPN 占用，隧道待命"
-        if (!TsTunnel.wantsTunnel(ctx)) return "隧道未启用"
-        if (runCatching { TsTunnel.needsConsent(ctx) }.getOrNull() != null) return "隧道需重新授权"
-        val started = runCatching { TsTunnel.recoverOnNetworkChange(ctx, "widget-refresh") }.getOrDefault(false)
+    /**
+     * 直连拉取已经失败后，才尝试把内嵌隧道从「未建立」拉到「已建立」。
+     *
+     * 三个前提缺一不可：用户启用过隧道、没有别的 VPN 占着系统唯一的 VPN 槽位、
+     * 并且授权仍在。满足时等最多 3.8 s；只有隧道真的从无到有才返回 true，
+     * 调用方据此再走一轮隧道拉取。其它 VPN 占用时这里立即返回 false，
+     * 绝不会为了等隧道白等，更不会因此把已经成功的局域网请求判成失败。
+     */
+    private fun bringUpTunnelForManual(ctx: Context): Boolean {
+        if (runCatching { TsTunnel.tunUp() }.getOrDefault(false)) return false
+        if (runCatching { TsTunnel.otherVpnActive(ctx) }.getOrDefault(false)) return false
+        if (!runCatching { TsTunnel.wantsTunnel(ctx) }.getOrDefault(false)) return false
+        if (runCatching { TsTunnel.needsConsent(ctx) }.getOrNull() != null) return false
+        runCatching { TsTunnel.recoverOnNetworkChange(ctx, "widget-refresh") }
         val deadline = System.currentTimeMillis() + 3_800L
         while (System.currentTimeMillis() < deadline) {
-            if (runCatching { TsTunnel.tunUp() }.getOrDefault(false)) return connectedText()
+            if (runCatching { TsTunnel.tunUp() }.getOrDefault(false)) return true
             try {
                 Thread.sleep(250L)
             } catch (_: InterruptedException) {
                 break
             }
         }
-        if (runCatching { TsTunnel.otherVpnActive(ctx) }.getOrDefault(false)) return "其它 VPN 占用，隧道待命"
-        return if (started) "隧道重连中" else "隧道待恢复"
+        return runCatching { TsTunnel.tunUp() }.getOrDefault(false)
+    }
+
+    /** 跑完一条刷新链（含失败期间被强制排队的补跑），返回整条链的最终结果。 */
+    private suspend fun awaitRefreshChain(app: Context, force: Boolean): Outcome {
+        var job: Job? = refresh(app, force = force) ?: synchronized(this) { inFlight }
+        // 本轮结束后若还有排队补跑，refresh 的收尾会先挂上新 Job；一路 join 到没有在飞为止。
+        var guard = 0
+        while (job != null && guard++ < 8) {
+            job.join()
+            val next = synchronized(this) { inFlight }
+            job = if (next != null && next !== job) next else null
+        }
+        return lastOutcome
     }
 
     /**
-     * 小组件「刷新」按钮：先检查隧道，再强制拉快照，底部持续反馈阶段与结果。
+     * 小组件「刷新」按钮：先直接走当前通道（局域网通常第一步就成功），
+     * 只有确实失败时才考虑把隧道拉起来重试一次，最后按真实结果写底部终态。
      *
-     * 返回的 Job 在整条链（排队补跑也算）真正写出终态后才结束，供 provider 的 goAsync 持住进程——
-     * 旧实现在 onReceive 里 fire-and-forget，进程刚被广播唤起、函数一返回就被系统回收，
-     * 桌面只能一直停在「刷新中 · 正在检查隧道…」。
+     * 旧流程无论直连能不能通都先检查隧道，隧道被别的 VPN 占着时就把
+     * 「其它 VPN 占用，隧道待命」写进底栏，看起来像局域网也失败了；而且检查期间
+     * 底栏先停在「正在检查隧道…」，用户点刷新后要干等。现在直连优先，隧道只是失败后的备选。
+     *
+     * 返回的 Job 在整条链真正写出终态后才结束，供 provider 的 goAsync 持住进程。
      */
     fun manualRefresh(ctx: Context): Job {
         val app = ctx.applicationContext
-        writeManual(app, "刷新中 · 正在检查隧道…")
+        val seq = manualSeq.incrementAndGet()
+        writeManual(app, "刷新中 · 正在拉取会话…")
         DshWidgetProvider.update(app, SessionWatcher.summary.value)
         return scope.launch {
-            val tunnel = try {
-                withContext(Dispatchers.IO) { manualTunnelCheck(app) }
-            } catch (c: CancellationException) {
-                throw c
-            } catch (_: Throwable) {
-                "隧道检查失败"
+            var outcome = awaitRefreshChain(app, force = true)
+            if (outcome == Outcome.Offline && seq == manualSeq.get() &&
+                WidgetDevice.url(app).isNotBlank() && bringUpTunnelForManual(app)
+            ) {
+                if (seq == manualSeq.get()) {
+                    writeManual(app, "直连未通 · 正在经隧道重试…")
+                    DshWidgetProvider.update(app, SessionWatcher.summary.value)
+                    ScheduleWidgetProvider.update(app)
+                }
+                outcome = awaitRefreshChain(app, force = true)
             }
-            writeManual(app, "正在拉取会话 · $tunnel")
-            DshWidgetProvider.update(app, SessionWatcher.summary.value)
-            var job: Job? = refresh(app, force = true, manualTunnel = tunnel)
-                ?: synchronized(this@WidgetRefresher) { inFlight }
-            // 本轮结束后若还有排队补跑，refresh 的收尾会先挂上新 Job；一路 join 到没有在飞为止。
-            var guard = 0
-            while (job != null && guard++ < 8) {
-                job.join()
-                val next = synchronized(this@WidgetRefresher) { inFlight }
-                job = if (next != null && next !== job) next else null
+            if (seq == manualSeq.get()) {
+                writeManual(app, manualResultText(app, outcome))
+                DshWidgetProvider.update(app, SessionWatcher.summary.value)
+                ScheduleWidgetProvider.update(app)
             }
         }
+    }
+
+    /** 把一次手动刷新结果翻成底栏文案：成功只说走通的通道，失败先给真实原因。 */
+    private fun manualResultText(ctx: Context, outcome: Outcome): String {
+        val base = lastOkBase.ifBlank {
+            widgetPrefs(ctx).getString("last_ok_base", "").orEmpty()
+        }
+        val kind = if (outcome == Outcome.Ok) runCatching { ConnectionLabel.kindFor(base) }.getOrDefault("") else ""
+        val hint = if (outcome == Outcome.Offline) {
+            WidgetRefreshPolicy.failureHint(
+                tunnelUp = runCatching { TsTunnel.tunUp() }.getOrDefault(false),
+                otherVpnActive = runCatching { TsTunnel.otherVpnActive(ctx) }.getOrDefault(false),
+                wantsTunnel = runCatching { TsTunnel.wantsTunnel(ctx) }.getOrDefault(false),
+            )
+        } else ""
+        return WidgetRefreshPolicy.manualResultText(outcome, kind, lastError, hint)
     }
 
     /** 当前是否有在飞请求；供 provider 的 goAsync 等待（refresh 返回 null 表示已排队到它上面）。 */
@@ -405,7 +439,6 @@ object WidgetRefresher {
         val app = ctx.applicationContext
         val now = System.currentTimeMillis()
         var timedOutJob: Job? = null
-        var timedOutManual: String? = null
         synchronized(this) {
             if (inFlight != null && WidgetRefreshPolicy.isStale(lastStartAt, now)) {
                 timedOutJob = inFlight
@@ -414,8 +447,6 @@ object WidgetRefresher {
                 watchdogJob = null
                 pending = false
                 pendingForce = false
-                timedOutManual = pendingManualTunnel
-                pendingManualTunnel = null
             }
         }
         if (timedOutJob != null) {
@@ -424,9 +455,6 @@ object WidgetRefresher {
             lastError = "超时"
             failStreak = minOf(failStreak + 1, 4)
             persistOutcome(app)
-            if (timedOutManual != null) {
-                writeManual(app, "刷新超时 · $timedOutManual")
-            }
         }
         DshWidgetProvider.update(app, SessionWatcher.summary.value)
         ScheduleWidgetProvider.update(app)
@@ -458,7 +486,7 @@ object WidgetRefresher {
      *
      * @param force true 时跳过节流（用户点了工作区胶囊，必须立刻看到结果）。
      */
-    fun refresh(ctx: Context, force: Boolean = false, manualTunnel: String? = null): Job? {
+    fun refresh(ctx: Context, force: Boolean = false): Job? {
         val app = ctx.applicationContext
         // 没配入口地址就没有可拉的东西：别发请求，直接留着降级文案。
         if (WidgetDevice.url(app).isBlank()) {
@@ -466,9 +494,6 @@ object WidgetRefresher {
             lastError = "未配置地址"
             persistOutcome(app)
             EventLog.event(app, "widget", "no-url")
-            if (manualTunnel != null) {
-                writeManual(app, "刷新失败 · 未配置地址 · $manualTunnel")
-            }
             DshWidgetProvider.update(app, SessionWatcher.summary.value)
             ScheduleWidgetProvider.update(app)
             return null
@@ -486,12 +511,6 @@ object WidgetRefresher {
                 if (flying) {
                     pending = true
                     if (force) pendingForce = true
-                    if (manualTunnel != null) pendingManualTunnel = manualTunnel
-                } else if (manualTunnel != null) {
-                    // 极端情况下上次刚启动不足 15s 但 force 已跳过节流，这里不会走到。
-                    writeManual(app, "刷新过于频繁 · $manualTunnel")
-                    DshWidgetProvider.update(app, SessionWatcher.summary.value)
-                    ScheduleWidgetProvider.update(app)
                 }
                 return null
             }
@@ -602,11 +621,9 @@ object WidgetRefresher {
                         val follow = synchronized(this@WidgetRefresher) {
                             val hadPending = pending
                             val hadForce = pendingForce
-                            val hadManual = pendingManualTunnel
                             pending = false
                             pendingForce = false
-                            pendingManualTunnel = null
-                            WidgetRefreshPolicy.followUp(lastOutcome, hadPending, hadForce, hadManual)
+                            WidgetRefreshPolicy.followUp(lastOutcome, hadPending, hadForce)
                         }
                         EventLog.event(
                             app,
@@ -615,28 +632,10 @@ object WidgetRefresher {
                         )
                         DshWidgetProvider.update(app, SessionWatcher.summary.value)
                         ScheduleWidgetProvider.update(app)
-                        // 若已有更新的手动刷新排在下一轮，别用本轮结果盖掉它的「正在拉取」。
-                        val deferManualToFollowUp = follow is WidgetRefreshPolicy.FollowUp.Rerun &&
-                            follow.manualTunnel != null
-                        if (manualTunnel != null && !deferManualToFollowUp) {
-                            val finalText = when (lastOutcome) {
-                                Outcome.Ok -> "已刷新 · $manualTunnel"
-                                Outcome.Locked -> "需要解锁 · $manualTunnel"
-                                else -> "刷新失败 · $manualTunnel"
-                            }
-                            writeManual(app, finalText)
-                            DshWidgetProvider.update(app, SessionWatcher.summary.value)
-                            ScheduleWidgetProvider.update(app)
-                        }
                         when (follow) {
                             is WidgetRefreshPolicy.FollowUp.None -> Unit
-                            is WidgetRefreshPolicy.FollowUp.Failed -> {
-                                writeManual(app, "刷新失败 · ${follow.manualTunnel}")
-                                DshWidgetProvider.update(app, SessionWatcher.summary.value)
-                                ScheduleWidgetProvider.update(app)
-                            }
                             is WidgetRefreshPolicy.FollowUp.Rerun -> {
-                                refresh(app, force = follow.force, manualTunnel = follow.manualTunnel)
+                                refresh(app, force = follow.force)
                             }
                         }
                     }

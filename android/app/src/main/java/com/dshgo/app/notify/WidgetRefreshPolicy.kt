@@ -3,7 +3,7 @@ package com.dshgo.app.notify
 /**
  * 小组件刷新编排里的纯决策逻辑。
  *
- * 单独抽出来是为了能在 JVM 单元测试里覆盖「补跑 / 失败收尾 / 看门狗超时」，
+ * 单独抽出来是为了能在 JVM 单元测试里覆盖「补跑 / 看门狗超时」，
  * 避免再次出现「在飞协程里给自己排队、永远补不上」这种只在真机上才看得出的锁死。
  */
 object WidgetRefreshPolicy {
@@ -17,10 +17,7 @@ object WidgetRefreshPolicy {
         object None : FollowUp()
 
         /** 成功或有强制请求排队：立刻补跑一轮。 */
-        data class Rerun(val manualTunnel: String?, val force: Boolean) : FollowUp()
-
-        /** 普通排队请求但本轮失败：不追着自己重试，只给手动刷新一个失败终态。 */
-        data class Failed(val manualTunnel: String) : FollowUp()
+        data class Rerun(val force: Boolean) : FollowUp()
     }
 
     /** 看门狗是否已超时。 */
@@ -33,18 +30,57 @@ object WidgetRefreshPolicy {
      * @param outcome 本轮拉取结果
      * @param pending 本轮进行期间是否收到过新请求
      * @param pendingForce 排队请求里是否有强制刷新
-     * @param pendingManual 排队请求里手动刷新带的隧道说明
      */
     fun followUp(
         outcome: WidgetRefresher.Outcome,
         pending: Boolean,
         pendingForce: Boolean,
-        pendingManual: String?,
     ): FollowUp {
         if (!pending) return FollowUp.None
         if (outcome == WidgetRefresher.Outcome.Ok || pendingForce) {
-            return FollowUp.Rerun(pendingManual, force = true)
+            return FollowUp.Rerun(force = true)
         }
-        return if (pendingManual != null) FollowUp.Failed(pendingManual) else FollowUp.None
+        return FollowUp.None
+    }
+
+    /**
+     * 拉取失败时给小组件的那句补充说明。
+     *
+     * 只在隧道确实没起来时才提隧道；隧道本来就走不通（例如别的 VPN 占着坑）时，
+     * 只要局域网直连成功就完全不出现这段字，更不会把失败归到隧道头上。
+     */
+    fun failureHint(tunnelUp: Boolean, otherVpnActive: Boolean, wantsTunnel: Boolean): String = when {
+        tunnelUp -> ""
+        otherVpnActive -> "其它 VPN 占用隧道"
+        wantsTunnel -> "隧道未连接"
+        else -> "隧道未启用"
+    }
+
+    /**
+     * 手动刷新的最终底栏文案。
+     *
+     * 成功时只报实际走通的通道；失败时先报真实原因（超时 / 连不上 / 需要解锁），
+     * 隧道提示只能作为括号里的补充，不再出现「刷新失败 · 其它 VPN 占用，隧道待命」这种
+     * 让人以为局域网也没救的说法。
+     */
+    fun manualResultText(
+        outcome: WidgetRefresher.Outcome,
+        channelKind: String,
+        lastError: String,
+        hint: String,
+    ): String = when (outcome) {
+        WidgetRefresher.Outcome.Ok -> {
+            val kind = channelKind.trim()
+            if (kind.isEmpty()) "已刷新" else "已刷新 · $kind"
+        }
+        WidgetRefresher.Outcome.Locked -> "需要解锁"
+        else -> {
+            val reason = lastError.trim().ifBlank {
+                if (outcome == WidgetRefresher.Outcome.Unknown) "未完成" else "未知原因"
+            }
+            val suffix = hint.trim()
+            val base = "刷新失败 · $reason"
+            if (suffix.isEmpty()) base else "$base（$suffix）"
+        }
     }
 }

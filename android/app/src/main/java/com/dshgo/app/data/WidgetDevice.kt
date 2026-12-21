@@ -50,31 +50,42 @@ object WidgetDevice {
      * 为什么需要列表而不只是 [url]：隧道没起来、或对端换了网段时，首选地址会失败；
      * 这时换另一条再试一次，比让小组件一直挂着「未连接」好。
      */
-    fun candidates(ctx: Context): List<String> {
+    fun candidates(ctx: Context): List<String> = channels(ctx).map { it.url }
+
+    /**
+     * 与 [candidates] 相同，但带上通道角色；排序交给
+     * [WidgetChannelPolicy.order]，这里只负责收集这台设备的全部地址。
+     */
+    fun channels(ctx: Context): List<WidgetChannelPolicy.Candidate> {
         val picked = Prefs(ctx).widgetDeviceId()
         val conns = ConnectionStore.all(ctx)
         val target = if (picked.isNotBlank()) {
             conns.firstOrNull { it.id == picked } ?: ConnectionStore.active(ctx)
         } else {
             ConnectionStore.active(ctx)
-        } ?: return listOfNotNull(
-            Prefs(ctx).entryUrl().trim().trimEnd('/').ifEmpty { null },
-        )
+        } ?: run {
+            val entry = Prefs(ctx).entryUrl().trim().trimEnd('/')
+            return if (entry.isEmpty()) emptyList()
+            else listOf(
+                WidgetChannelPolicy.Candidate(entry, WidgetChannelPolicy.roleOf(entry)),
+            )
+        }
 
         val rows = conns.filter { it.deviceKey() == target.deviceKey() }.ifEmpty { listOf(target) }
-        val wifi = AutoRoute.onWifi(ctx)
-        val lan = rows.filter { it.channelRole() == KIND_LAN }
-        val tail = rows.filter { it.channelRole() == KIND_TUNNEL }
-        val ordered = buildList {
-            if (wifi) {
-                addAll(lan); addAll(tail)
-            } else {
-                addAll(tail); addAll(lan)
+        val out = ArrayList<WidgetChannelPolicy.Candidate>()
+        fun add(url: String, kind: String) {
+            val u = url.trim().trimEnd('/')
+            if (u.isEmpty()) return
+            val role = when (kind) {
+                KIND_LAN -> WidgetChannelPolicy.ROLE_LAN
+                KIND_TUNNEL -> WidgetChannelPolicy.ROLE_TUNNEL
+                else -> WidgetChannelPolicy.roleOf(u)
             }
-            add(target)
-            addAll(rows)
+            out.add(WidgetChannelPolicy.Candidate(u, role))
         }
-        return ordered.map { it.url.trim().trimEnd('/') }.filter { it.isNotEmpty() }.distinct()
+        add(target.url, target.channelRole())
+        for (row in rows) add(row.url, row.channelRole())
+        return out.distinctBy { it.url }
     }
 
     /**

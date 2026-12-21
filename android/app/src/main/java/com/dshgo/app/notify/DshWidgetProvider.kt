@@ -125,15 +125,15 @@ class DshWidgetProvider : AppWidgetProvider() {
             )
             return
         }
-        // 点右上角刷新：先显示检查中，检查/拉起隧道后再强制拉新数据，结果写在底部。
+        // 点右上角刷新：先直接走当前通道强制拉新数据，失败才尝试拉起隧道重试，结果写在底部。
         if (intent.action == ACTION_REFRESH) {
-            Toast.makeText(ctx, "正在检查隧道并刷新…", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, "正在刷新小组件…", Toast.LENGTH_SHORT).show()
             val pending = goAsync()
             val job = WidgetRefresher.manualRefresh(ctx)
             periodicScope.launch {
                 try {
-                    // 隧道检查最多 3.8 秒 + 抓取最多 9 秒 + 可能的补跑：30 秒足够，
-                    // 且远低于广播 ANR 上限；期间进程不会因调用栈返回而被回收。
+                    // 直连抓取最多 9 秒 + 失败后等隧道最多 3.8 秒 + 隧道重试最多 9 秒
+                    // （再留出强制补跑余量）：30 秒足够；期间进程不会因调用栈返回而被回收。
                     withTimeoutOrNull(30_000L) { job.join() }
                 } finally {
                     runCatching { pending.finish() }
