@@ -151,20 +151,28 @@ var B=window.DshGoSidebar;
 if(!B||typeof B.get!=='function'||typeof B.save!=='function')return;
 var norm=function(s){return String(s==null?'':s).replace(/\s+/g,' ').trim();};
 var saved=[];
-var applied={};
 var key='';
+var ready=false;
+var lastClick={};
+var timer=0;
+var periodic=0;
 function rowLabel(row){try{var b=row.querySelector('button[class*="panelRow"]');if(!b)return '';return norm((b.getAttribute('aria-label')||'').replace(/^(取消固定|固定|取消|Fixed|Pin)\s*/i,''));}catch(e){return '';}}
 function restore(){
+ if(!ready)return;
  try{
   var rows=document.querySelectorAll('[class*="panelEntry"]');
+  var now=Date.now();
   for(var i=0;i<rows.length;i++){
    var row=rows[i];var label=rowLabel(row);if(!label||saved.indexOf(label)<0)continue;
-   var b=row.querySelector('button[class*="panelUnpin"]');if(!b||applied[label])continue;
-   applied[label]=1;
+   var b=row.querySelector('button[class*="panelUnpin"]');
+   if(!b)continue;
+   if(lastClick[label]&&now-lastClick[label]<1200)continue;
+   lastClick[label]=now;
    try{b.click();}catch(e){}
   }
  }catch(e){}
 }
+function schedule(){if(timer)return;timer=setTimeout(function(){timer=0;restore();},60);}
 function push(){try{B.save(key,saved.join('\n'));}catch(e){}}
 document.addEventListener('click',function(ev){
  try{
@@ -172,7 +180,7 @@ document.addEventListener('click',function(ev){
   var unpin=t.closest('button[class*="panelUnpin"]');
   if(unpin){
    var row=unpin.closest('[class*="panelEntry"]');var label=row?rowLabel(row):'';
-   if(label&&saved.indexOf(label)<0){saved.push(label);push();}
+   if(label){lastClick[label]=Date.now();if(saved.indexOf(label)<0){saved.push(label);push();}}
    return;
   }
   var pin=t.closest('button[class*="pinButton"]');
@@ -184,9 +192,11 @@ document.addEventListener('click',function(ev){
   }
  }catch(e){}
 },true);
-var timer=0;
 function observe(){
- try{var mo=new MutationObserver(function(){if(timer)return;timer=setTimeout(function(){timer=0;restore();},40);});mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-label']});}catch(e){}
+ try{var mo=new MutationObserver(schedule);mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-label']});}catch(e){}
+ // 抽屉首次打开、宽度切换（class 变化）或首次点击未生效时，观察器不一定再触发：
+ // 用低频兜底重试；点击后 1.2s 内不重复点，面板真的消失后自然不再点。
+ if(!periodic)periodic=setInterval(restore,700);
 }
 function boot(){
  try{
@@ -195,6 +205,7 @@ function boot(){
     var id=(j&&j.deviceId)||'';
     key=String(id||location.host||'default').replace(/[^A-Za-z0-9_-]/g,'_').slice(0,64)||'default';
     saved=String(B.get(key)||'').split('\n').map(norm).filter(Boolean);
+    ready=true;
     restore();observe();
    }catch(e){}
   });

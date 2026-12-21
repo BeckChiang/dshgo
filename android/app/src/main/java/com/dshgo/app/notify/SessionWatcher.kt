@@ -75,6 +75,9 @@ object SessionWatcher {
     /** 轮询间隔。通知不比聊天，3 秒的延迟完全可接受。 */
     private const val POLL_MS = 3000L
 
+    /** 退到后台后的轮询间隔：WS 不可用时的降级通道，别把 15s 一次的轮询一直跑成 20 次/分钟。 */
+    private const val BACKGROUND_POLL_MS = 15_000L
+
     /** 收到会话事件后等这么久再校准 —— 一轮 turn 会连发好几个事件，逐個拉列表太浪费。 */
     private const val RESYNC_DEBOUNCE_MS = 1500L
 
@@ -100,6 +103,9 @@ object SessionWatcher {
 
     /** 小组件快照心跳间隔：上下文占比/余额变化不产生 summary 事件，靠它兜。 */
     private const val WIDGET_PULSE_MS = 8_000L
+
+    /** 退到后台/息屏后的快照心跳：前台 8s 足够灵敏，后台不需要这么密（后台由前台恢复时的 onResume 立即补一次）。 */
+    private const val BACKGROUND_PULSE_MS = 120_000L
     private var appContext: Context? = null
 
     /** id → 标题。事件里不带标题，靠启动快照 + `api-session/added` 维持。 */
@@ -311,7 +317,7 @@ object SessionWatcher {
 
         pulse = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                delay(WIDGET_PULSE_MS)
+                delay(if (appForeground) WIDGET_PULSE_MS else BACKGROUND_PULSE_MS)
                 appContext?.let { WidgetRefresher.refresh(it) }
             }
         }
@@ -351,7 +357,7 @@ object SessionWatcher {
                     // 每 POLL_MS × WS_RETRY_EVERY ≈ 1 分钟再试一次 WS：
                     // 上游升级之后能自动切回实时流。
                     if (pollTicks % WS_RETRY_EVERY != 0) {
-                        delay(POLL_MS)
+                        delay(if (appForeground) POLL_MS else BACKGROUND_POLL_MS)
                         continue
                     }
                     wsFailures = 0

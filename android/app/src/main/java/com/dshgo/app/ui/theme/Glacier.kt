@@ -1,5 +1,8 @@
 package com.dshgo.app.ui.theme
 
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.view.View
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -7,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,6 +62,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.res.painterResource
@@ -215,6 +220,7 @@ fun GlacierPrimaryButton(
     fontSize: TextUnit = 15.sp,
 ) {
     val c = GlacierTheme.colors
+    val view = LocalView.current
     val shape = RoundedCornerShape(18.dp)
     val brush = Brush.linearGradient(
         colors = if (enabled) listOf(c.accentStart, c.accentEnd) else listOf(
@@ -233,7 +239,10 @@ fun GlacierPrimaryButton(
             )
             .clip(shape)
             .background(brush, shape)
-            .clickable(enabled = enabled && !loading, onClick = onClick)
+            .clickable(enabled = enabled && !loading) {
+                performGlacierHaptic(view)
+                onClick()
+            }
             .padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -281,6 +290,7 @@ fun GlacierSecondaryButton(
     tint: Color? = null,
 ) {
     val c = GlacierTheme.colors
+    val view = LocalView.current
     val shape = RoundedCornerShape(18.dp)
     val textColor = tint ?: c.text
     Box(
@@ -288,7 +298,10 @@ fun GlacierSecondaryButton(
             .height(height)
             .alpha(if (enabled) 1f else 0.5f)
             .glacierGlass(shape = shape, strong = true, withShadow = false)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled) {
+                performGlacierHaptic(view)
+                onClick()
+            }
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -313,18 +326,24 @@ fun GlacierIconButton(
     iconSize: Dp = 19.dp,
     tint: Color? = null,
     background: Boolean = true,
+    enabled: Boolean = true,
 ) {
     val c = GlacierTheme.colors
+    val view = LocalView.current
     val shape = CircleShape
     Box(
         modifier = modifier
             .size(size)
+            .alpha(if (enabled) 1f else 0.45f)
             .then(
                 if (background) Modifier.glacierGlass(shape = shape, withShadow = false)
                 else Modifier.clip(shape),
             )
             .clip(shape)
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled) {
+                performGlacierHaptic(view)
+                onClick()
+            },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -643,11 +662,32 @@ fun GlacierStatusStrip(
 @Composable
 private fun SmallStripIcon(painter: Painter, description: String, onClick: () -> Unit) {
     val c = GlacierTheme.colors
+    val view = LocalView.current
     Box(
         modifier = Modifier
             .size(33.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .clickable {
+                performGlacierHaptic(view)
+                onClick()
+            }
+            // 支持从顶部小把手向下拉出状态条（短按由 clickable 处理，下拉超过阈值触发一次）。
+            .pointerInput(onClick) {
+                var pulled = 0f
+                val threshold = 18.dp.toPx()
+                detectVerticalDragGestures(
+                    onDragStart = { pulled = 0f },
+                    onVerticalDrag = { change, dy ->
+                        change.consume()
+                        if (dy > 0f) pulled += dy
+                        if (pulled >= threshold) {
+                            pulled = -Float.MAX_VALUE
+                            performGlacierHaptic(view)
+                            onClick()
+                        }
+                    },
+                )
+            },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -655,6 +695,52 @@ private fun SmallStripIcon(painter: Painter, description: String, onClick: () ->
             contentDescription = description,
             tint = c.text.copy(alpha = 0.82f),
             modifier = Modifier.size(19.dp),
+        )
+    }
+}
+
+/**
+ * 确认性点击的统一触感反馈。
+ *
+ * Android 11+ 用 CONFIRM（设备支持时是更明确的「确认」震感），旧系统退回 VIRTUAL_KEY。
+ * 包在 runCatching 里：个别 ROM 关掉触感反馈或没有振动器时不影响点击本身。
+ */
+fun performGlacierHaptic(view: View) {
+    runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+        } else {
+            view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+        }
+    }
+}
+
+/**
+ * 顶部状态条自动隐藏后留在屏幕顶端的迷你把手，点一下重新展开状态条。
+ * 用渐变小横条而不是文字，避免在 DSH 页面上抢视线。
+ */
+@Composable
+fun GlacierStripHandle(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val c = GlacierTheme.colors
+    val view = LocalView.current
+    Box(
+        modifier = modifier
+            .width(74.dp)
+            .height(26.dp)
+            .clip(RoundedCornerShape(bottomStart = 13.dp, bottomEnd = 13.dp))
+            .glacierGlass(shape = RoundedCornerShape(bottomStart = 13.dp, bottomEnd = 13.dp), strong = true, withShadow = false)
+            .clickable {
+                performGlacierHaptic(view)
+                onClick()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(30.dp)
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(Brush.horizontalGradient(listOf(c.accentStart, c.accentEnd))),
         )
     }
 }

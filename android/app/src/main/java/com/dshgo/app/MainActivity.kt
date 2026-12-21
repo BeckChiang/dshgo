@@ -85,6 +85,10 @@ import androidx.compose.foundation.layout.ime
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.animation.core.animateDpAsState
 import com.dshgo.app.ui.NoticePanel
 import com.dshgo.app.notify.SessionWatcher
 import com.dshgo.app.notify.NotificationCenter
@@ -116,6 +120,7 @@ import com.dshgo.app.ui.theme.DshTheme
 import com.dshgo.app.ui.GlacierAdaptiveRoot
 import com.dshgo.app.ui.theme.GlacierBackground
 import com.dshgo.app.ui.theme.GlacierStatusStrip
+import com.dshgo.app.ui.theme.GlacierStripHandle
 
 /**
  * 单 Activity，**没有首页**。
@@ -460,6 +465,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     onBackToDsh = { ui = ui.copy(screen = Screen.Dsh) },
                     onSwitchConn = ::switchTo,
                     onProbeConn = ::refreshConnections,
+                    onProbeDevice = ::refreshDeviceConnections,
                     onSaveConn = ::saveConnection,
                     onDeleteConn = ::deleteConnection,
                     lockModeState = ui.lockModeState,
@@ -582,7 +588,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         val down = ui.connections.associate {
                             it.url to ConnectionProbe.Status(error = "当前没有可用网络")
                         }
-                        ui = ui.copy(connStatuses = down, probing = false)
+                        ui = ui.copy(connStatuses = down, probing = false, probingUrls = emptySet())
                     }
                     return@runOnUiThread
                 }
@@ -1782,10 +1788,10 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         connectionsGeneration++
         val gen = connectionsGeneration
         if (list.isEmpty()) {
-            ui = ui.copy(probing = false)
+            ui = ui.copy(probing = false, probingUrls = emptySet())
             return
         }
-        ui = ui.copy(probing = true)
+        ui = ui.copy(probing = true, probingUrls = emptySet())
         connectionsJob = lifecycleScope.launch {
             // 把 WebView 里已有的 Cookie 带上再探：已经解锁过的电脑会直接回 200，
             // 列表就显示「可以连接 · 在线」，而不是写着「需要密码登录」、点进去却能直开。
@@ -1840,6 +1846,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             ui = ui.copy(
                 connStatuses = statuses,
                 probing = false,
+                probingUrls = emptySet(),
                 connections = refreshed,
             )
             maybeRebuildTunnel(statuses)
@@ -1884,6 +1891,59 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     switchTo(better)
                 }
             }
+        }
+    }
+
+    /**
+     * 只刷新一台设备（它的全部通道）。
+     *
+     * 和 [refreshConnections]（刷新全部设备）区分开：这里不设全局 probing，
+     * 只把目标设备的通道 URL 记进 probingUrls；界面也只在这些通道/这台设备上显示「检查中」。
+     * 同一时刻只留一轮探测；开始新一轮会取消上一轮并用 generation 丢弃过期结果。
+     */
+    private fun refreshDeviceConnections(rows: List<Connection>) {
+        val targets = rows.distinctBy { it.url }
+        if (targets.isEmpty() || ui.probing) return
+        connectionsJob?.cancel()
+        connectionsGeneration++
+        val gen = connectionsGeneration
+        ui = ui.copy(probing = false, probingUrls = targets.map { it.url }.toSet())
+        connectionsJob = lifecycleScope.launch {
+            val cm = CookieManager.getInstance()
+            val cookieOf: (String) -> String? = { url ->
+                runCatching { cm.getCookie(url) }.getOrNull()
+            }
+            val statuses = try {
+                ConnectionProbe.probeAll(targets, cookieOf, PhysicalNet.lanNetwork(applicationContext))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                emptyMap()
+            }
+            if (!isActive || gen != connectionsGeneration) return@launch
+            statuses.forEach { (url, st) ->
+                val hadCookie = runCatching { !cookieOf(url).isNullOrBlank() }.getOrDefault(false)
+                EventLog.event(
+                    this@MainActivity,
+                    "probe",
+                    "device ${hostOf(url)} level=${st.level} ms=${st.ms} cookie=$hadCookie id=${st.deviceId.ifEmpty { "-" }}",
+                )
+            }
+            val learned = runCatching { ConnectionStore.rememberDeviceIds(this@MainActivity, statuses) }
+                .getOrDefault(0)
+            val movedByUrl = runCatching { ConnectionStore.reconcileDevices(this@MainActivity, statuses) }
+                .getOrDefault(0)
+            val movedByDevice = runCatching { ConnectionStore.reconcileByDevice(this@MainActivity, statuses) }
+                .getOrDefault(0)
+            val moved = movedByUrl + movedByDevice
+            val refreshed = if (moved > 0 || learned > 0) ConnectionStore.all(this@MainActivity)
+            else ui.connections
+            ui = ui.copy(
+                connStatuses = ui.connStatuses + statuses,
+                probingUrls = emptySet(),
+                connections = refreshed,
+            )
+            maybeRebuildTunnel(statuses)
         }
     }
 
@@ -2041,6 +2101,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 connStatuses = latestStatuses,
                 activeConnId = ConnectionStore.activeId(appCtx),
                 probing = false,
+                probingUrls = emptySet(),
             )
         }
 
@@ -2632,7 +2693,10 @@ data class ShellState(
     /** 连接列表与各自的探测状态。 */
     val connections: List<Connection> = emptyList(),
     val connStatuses: Map<String, ConnectionProbe.Status> = emptyMap(),
+    /** 刷新全部设备正在进行：界面所有设备都显示检查中。 */
     val probing: Boolean = false,
+    /** 只刷新某一台设备时，目标设备的通道 URL 集合；与 [probing] 互斥。 */
+    val probingUrls: Set<String> = emptySet(),
     val activeConnId: String? = null,
 
     /** 应用内下载的状态：idle / downloading / ready / failed。 */
@@ -2689,6 +2753,7 @@ private fun Shell(
     onBackToDsh: () -> Unit,
     onSwitchConn: (Connection) -> Unit,
     onProbeConn: () -> Unit,
+    onProbeDevice: (List<Connection>) -> Unit,
     onSaveConn: (Connection) -> Unit,
     onDeleteConn: (Connection) -> Unit,
     updateLatest: String?,
@@ -2739,6 +2804,34 @@ private fun Shell(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val stripTotal = StripHeight + statusBarTop
     val showStrip = state.screen == Screen.Dsh
+    var stripVisible by remember { mutableStateOf(true) }
+    var stripTick by remember { mutableIntStateOf(0) }
+    // 面板打开、页面还没就绪或加载报错时强制展开；其余时候展开 3.5 秒后自动收起。
+    val stripExpanded = showStrip && (stripVisible || state.panelOpen || state.settingsOpen || !state.dshReady || state.pageError != null)
+    val topInset by animateDpAsState(
+        targetValue = if (stripExpanded) stripTotal else statusBarTop,
+        label = "webTopInset",
+    )
+    // 每次进入 DSH 页面先露出状态条
+    LaunchedEffect(showStrip) {
+        if (showStrip) {
+            stripVisible = true
+            stripTick++
+        }
+    }
+    // 空闲 3.5 秒自动收起；任何按钮操作、回到前台、页面状态变化都会重新计时
+    LaunchedEffect(showStrip, stripVisible, stripTick, state.dshReady, state.pageError, state.panelOpen, state.settingsOpen) {
+        if (showStrip && stripVisible && state.dshReady && state.pageError == null &&
+            !state.panelOpen && !state.settingsOpen
+        ) {
+            delay(3500)
+            stripVisible = false
+        }
+    }
+    val wakeStrip: () -> Unit = {
+        stripVisible = true
+        stripTick++
+    }
 
     GlacierBackground(Modifier.fillMaxSize()) {
         // DSH 界面（常驻）。顶部让出原生状态条的高度。
@@ -2750,7 +2843,7 @@ private fun Shell(
             factory = { webHost },
             modifier = Modifier
                 .fillMaxSize()
-                .then(if (showStrip) Modifier.padding(top = stripTotal) else Modifier)
+                .padding(top = topInset)
                 // 键盘弹起时把 WebView 整体压上去。DSH 的输入框是 position:fixed;bottom:0，
                 // WebView 不缩它就被压在键盘底下 —— 看不到自己正在打什么。
                 // 用 union（取两侧较大值）而不是两个 padding 相加：键盘弹起时系统同时报
@@ -2778,8 +2871,10 @@ private fun Shell(
                 statuses = state.connStatuses,
                 activeId = state.activeConnId,
                 probing = state.probing,
+                probingUrls = state.probingUrls,
                 onSwitch = onSwitchConn,
                 onProbeAll = onProbeConn,
+                onProbeDevice = onProbeDevice,
                 onAdd = onOpenSetupForAdd,
                 onEdit = onSaveConn,
                 onDelete = onDeleteConn,
@@ -2812,7 +2907,7 @@ private fun Shell(
                     onRetry = onReload,
                     onEditUrl = onChangeUrl,
                     onSettings = onOpenSettings,
-                    modifier = Modifier.padding(top = stripTotal),
+                    modifier = Modifier.padding(top = topInset),
                 )
             } else if (!state.dshReady) {
                 DshLoadingOverlay(
@@ -2820,12 +2915,12 @@ private fun Shell(
                     error = state.dshError,
                     onReload = onReload,
                     onSettings = onOpenSettings,
-                    modifier = Modifier.padding(top = stripTotal),
+                    modifier = Modifier.padding(top = topInset),
                 )
             }
         }
 
-        if (showStrip) {
+        if (stripExpanded) {
             GlacierStatusStrip(
                 host = hostOf(state.entryUrl),
                 channel = channelOf(state.entryUrl),
@@ -2834,11 +2929,11 @@ private fun Shell(
                 //   以前那样这条状态就一直是灰的 —— 和用户看到的「明明连着」矛盾。
                 live = state.dshReady || live,
                 unseen = unseen,
-                onNotice = onOpenPanel,
-                onReload = onReload,
-                onSettings = onOpenSettings,
-                onHome = onOpenConnections,
-                onVoice = onVoice,
+                onNotice = { wakeStrip(); onOpenPanel() },
+                onReload = { wakeStrip(); onReload() },
+                onSettings = { wakeStrip(); onOpenSettings() },
+                onHome = { wakeStrip(); onOpenConnections() },
+                onVoice = { wakeStrip(); onVoice() },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 
@@ -2861,6 +2956,15 @@ private fun Shell(
                     )
                 }
             }
+        }
+        // 状态条收起后留一个顶部小把手，点一下重新展开
+        if (showStrip && !stripExpanded) {
+            GlacierStripHandle(
+                onClick = { wakeStrip() },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding(),
+            )
         }
 
         if (state.settingsOpen) {

@@ -26,8 +26,8 @@ android {
         applicationId = "com.beck.dshgo"
         minSdk = 26
         targetSdk = 35
-        versionCode = 126
-        versionName = "4.6.2-beck"
+    versionCode = 127
+    versionName = "4.6.3-beck"
     }
 
     signingConfigs {

@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import com.dshgo.app.tunnel.TsTunnel
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.DisposableEffect
@@ -123,6 +124,7 @@ import com.dshgo.app.ui.theme.GlacierSwitch
 import com.dshgo.app.ui.theme.GlacierSlider
 import com.dshgo.app.ui.theme.GlacierTag
 import com.dshgo.app.ui.theme.GlacierStatusStrip
+import com.dshgo.app.ui.theme.performGlacierHaptic
 import com.dshgo.app.ui.theme.GlacierTheme
 import com.dshgo.app.ui.theme.glacierGlass
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -2226,8 +2228,10 @@ private fun ConnectionsScreenLegacy(
     statuses: Map<String, ConnectionProbe.Status>,
     activeId: String?,
     probing: Boolean,
+    probingUrls: Set<String>,
     onSwitch: (Connection) -> Unit,
     onProbeAll: () -> Unit,
+    onProbeDevice: (List<Connection>) -> Unit,
     onEdit: (Connection) -> Unit,
     onDelete: (Connection) -> Unit,
     onAdd: () -> Unit,
@@ -3322,16 +3326,20 @@ private fun GlacierChannelRow(
     onClick: () -> Unit,
 ) {
     val gc = GlacierTheme.colors
+    val view = LocalView.current
     val shape = RoundedCornerShape(16.dp)
     val host = conn.url.removePrefix("http://").removeSuffix("/")
     val channel = channelLabel(conn.url)
-    val fg = if (dead) gc.danger else glacierStatusColor(status)
+    val fg = if (probing) gc.accentSolid else if (dead) gc.danger else glacierStatusColor(status)
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .glacierGlass(shape = shape, active = active, strong = active, withShadow = false)
             .clip(shape)
-            .clickable(onClick = onClick)
+            .clickable {
+                performGlacierHaptic(view)
+                onClick()
+            }
             .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -3383,7 +3391,7 @@ private fun GlacierChannelRow(
             }
             Spacer(Modifier.height(3.dp))
             Text(
-                if (dead) "断联" else statusLine(status, probing),
+                if (probing) statusLine(status, true) else if (dead) "断联" else statusLine(status, false),
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 color = fg,
                 maxLines = 1,
@@ -3417,6 +3425,7 @@ private fun GlacierDeviceCard(
     probing: Boolean,
     onEnter: (Connection) -> Unit,
     onEdit: (List<Connection>) -> Unit,
+    onRefresh: () -> Unit,
 ) {
     val gc = GlacierTheme.colors
     val ctx = LocalContext.current
@@ -3466,6 +3475,16 @@ private fun GlacierDeviceCard(
                 }
             }
             GlacierIconButton(
+                painter = painterResource(FnhIcons.Refresh),
+                contentDescription = "刷新${group.name}",
+                onClick = onRefresh,
+                size = 32.dp,
+                iconSize = 15.dp,
+                tint = if (probing) gc.textDim else gc.accentSolid,
+                background = false,
+                enabled = !probing,
+            )
+            GlacierIconButton(
                 painter = painterResource(FnhIcons.Edit),
                 contentDescription = "编辑",
                 onClick = { onEdit(group.rows) },
@@ -3479,7 +3498,7 @@ private fun GlacierDeviceCard(
             conn = pick.conn,
             status = pickStatus,
             active = pick.conn.id == activeId,
-            probing = probing && pickStatus == null,
+            probing = probing,
             dead = dead,
             onClick = { onEnter(pick.conn) },
         )
@@ -3495,16 +3514,19 @@ private fun GlacierDeviceSummaryCard(
     selected: Boolean,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
+    onRefresh: () -> Unit,
 ) {
     val gc = GlacierTheme.colors
+    val view = LocalView.current
     val ctx = LocalContext.current
     val onWifi = remember(ctx) { AutoRoute.onWifi(ctx) }
     val pick = visibleRow(group.rows, statuses, activeId, onWifi)
     val st = statuses[pick.conn.url]
     val dead = pick.dead && st != null
     val chip = when {
+        probing -> "检查中…"
         dead -> "断联"
-        st == null -> if (probing) "检查中…" else "未检查"
+        st == null -> "未检查"
         else -> when (st.level) {
             ConnectionProbe.Level.Online -> "${st.ms} ms"
             ConnectionProbe.Level.Locked -> "需解锁"
@@ -3519,7 +3541,10 @@ private fun GlacierDeviceSummaryCard(
             .fillMaxWidth()
             .glacierGlass(shape = shape, active = selected, strong = selected, withShadow = false)
             .clip(shape)
-            .clickable(onClick = onSelect)
+            .clickable {
+                performGlacierHaptic(view)
+                onSelect()
+            }
             .padding(start = 11.dp, end = 6.dp, top = 11.dp, bottom = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -3551,11 +3576,21 @@ private fun GlacierDeviceSummaryCard(
             Text(
                 meta,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                color = if (dead) gc.danger else gc.textDim,
+                color = if (probing) gc.accentSolid else if (dead) gc.danger else gc.textDim,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        GlacierIconButton(
+            painter = painterResource(FnhIcons.Refresh),
+            contentDescription = "刷新${group.name}",
+            onClick = onRefresh,
+            size = 30.dp,
+            iconSize = 15.dp,
+            tint = if (probing) gc.textDim else gc.accentSolid,
+            background = false,
+            enabled = !probing,
+        )
         GlacierIconButton(
             painter = painterResource(FnhIcons.Edit),
             contentDescription = "编辑",
@@ -3590,8 +3625,10 @@ fun ConnectionsScreen(
     statuses: Map<String, ConnectionProbe.Status>,
     activeId: String?,
     probing: Boolean,
+    probingUrls: Set<String>,
     onSwitch: (Connection) -> Unit,
     onProbeAll: () -> Unit,
+    onProbeDevice: (List<Connection>) -> Unit,
     onEdit: (Connection) -> Unit,
     onDelete: (Connection) -> Unit,
     onAdd: () -> Unit,
@@ -3608,6 +3645,12 @@ fun ConnectionsScreen(
     var editingRows by remember { mutableStateOf<List<Connection>?>(null) }
     var wideSelectedKey by remember { mutableStateOf<String?>(null) }
     val groups = groupDevices(connections, statuses)
+    val checkingGroups = groups.filter { g -> g.rows.any { it.url in probingUrls } }
+    val subtitle = when {
+        probing -> "正在检查各台电脑…"
+        checkingGroups.isNotEmpty() -> "正在检查 ${checkingGroups.joinToString("、") { it.name }}…"
+        else -> "选择要连接的电脑"
+    }
 
     GlacierBackground(modifier.fillMaxSize()) {
         Column(
@@ -3640,7 +3683,7 @@ fun ConnectionsScreen(
                     )
                     Spacer(Modifier.height(1.dp))
                     Text(
-                        if (probing) "正在检查各台电脑…" else "选择要连接的电脑",
+                        subtitle,
                         style = MaterialTheme.typography.labelSmall,
                         color = gc.textDim,
                     )
@@ -3687,16 +3730,18 @@ fun ConnectionsScreen(
                         }
                         Spacer(Modifier.height(4.dp))
                         groups.forEach { group ->
+                            val deviceChecking = probing || group.rows.any { it.url in probingUrls }
                             GlacierDeviceSummaryCard(
                                 group = group,
                                 statuses = statuses,
                                 activeId = activeId,
-                                probing = probing,
+                                probing = deviceChecking,
                                 selected = (groups.firstOrNull { it.key == wideSelectedKey }
                                     ?: groups.firstOrNull { it.rows.any { r -> r.id == activeId } }
                                     ?: groups.firstOrNull())?.key == group.key,
                                 onSelect = { wideSelectedKey = group.key },
                                 onEdit = { editingRows = group.rows },
+                                onRefresh = { onProbeDevice(group.rows) },
                             )
                             Spacer(Modifier.height(10.dp))
                         }
@@ -3704,6 +3749,7 @@ fun ConnectionsScreen(
                     val selected = groups.firstOrNull { it.key == wideSelectedKey }
                         ?: groups.firstOrNull { it.rows.any { r -> r.id == activeId } }
                         ?: groups.firstOrNull()
+                    val selectedChecking = probing || selected?.rows?.any { it.url in probingUrls } == true
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -3756,22 +3802,36 @@ fun ConnectionsScreen(
                                     conn = pick.conn,
                                     status = st,
                                     active = pick.conn.id == activeId,
-                                    probing = probing && st == null,
+                                    probing = selectedChecking,
                                     dead = pick.dead && st != null,
                                     onClick = { onSwitch(pick.conn) },
                                 )
                                 Spacer(Modifier.height(9.dp))
                             }
                             Spacer(Modifier.height(2.dp))
-                            GlacierSecondaryButton(
-                                text = if (probing) "检查中…" else "刷新状态",
-                                onClick = onProbeAll,
-                                enabled = !probing,
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                icon = painterResource(FnhIcons.Refresh),
-                                height = 44.dp,
-                                tint = if (probing) gc.textDim else gc.accentSolid,
-                            )
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                GlacierSecondaryButton(
+                                    text = if (selectedChecking) "检查中…" else "刷新当前设备",
+                                    onClick = { onProbeDevice(selected.rows) },
+                                    enabled = !selectedChecking,
+                                    modifier = Modifier.weight(1f),
+                                    icon = painterResource(FnhIcons.Refresh),
+                                    height = 44.dp,
+                                    tint = if (selectedChecking) gc.textDim else gc.accentSolid,
+                                )
+                                GlacierSecondaryButton(
+                                    text = if (probing) "正在检查全部…" else "刷新全部设备",
+                                    onClick = onProbeAll,
+                                    enabled = !probing,
+                                    modifier = Modifier.weight(1f),
+                                    icon = painterResource(FnhIcons.Refresh),
+                                    height = 44.dp,
+                                    tint = if (probing) gc.textDim else gc.text,
+                                )
+                            }
                             Spacer(Modifier.height(10.dp))
                             GlacierInfoNote(CONNECTIONS_HELP)
                             Spacer(Modifier.height(22.dp))
@@ -3792,20 +3852,22 @@ fun ConnectionsScreen(
                         EmptyConnections()
                     } else {
                         groups.forEach { group ->
+                            val deviceChecking = probing || group.rows.any { it.url in probingUrls }
                             GlacierDeviceCard(
                                 group = group,
                                 statuses = statuses,
                                 activeId = activeId,
-                                probing = probing,
+                                probing = deviceChecking,
                                 onEnter = { onSwitch(it) },
                                 onEdit = { editingRows = it },
+                                onRefresh = { onProbeDevice(group.rows) },
                             )
                             Spacer(Modifier.height(10.dp))
                         }
                     }
                     Spacer(Modifier.height(6.dp))
                     GlacierSecondaryButton(
-                        text = if (probing) "检查中…" else "刷新状态",
+                        text = if (probing) "正在检查全部设备…" else "刷新全部设备",
                         onClick = onProbeAll,
                         enabled = !probing,
                         modifier = Modifier.fillMaxWidth(),

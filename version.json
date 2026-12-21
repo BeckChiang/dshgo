@@ -1,5 +1,5 @@
 {
-  "version": "4.6.2-beck",
+  "version": "4.6.3-beck",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "notes": "4.6.1 冰川珠贝实验版验收修复：系统桌面图标按 Android 自适应规范重新分层，F 占可见区约 46.7%（与确认稿一致）、星环完整保留，传统图标同步更新；设备列表点添加改为空白新设备表单，返回回到设备列表；连接页/设置卡片对比度加强（5.0 待验收确认）"

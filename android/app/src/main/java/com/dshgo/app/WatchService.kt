@@ -102,22 +102,29 @@ class WatchService : Service() {
         scope.launch {
             var tick = 0
             while (isActive) {
-                delay(15_000)
+                // 性能优化：只在 App 真正处于前台且亮屏时才 15s 一拍。
+                // 退到后台/息屏后看门狗降到 60s 一拍（刷新小组件亮屏 60s、息屏 120s）；
+                // 通知与事件流不依赖这个循环，WS 照常实时收事件，不会漏通知。
+                val visible = SessionWatcher.appForeground
+                val interactive = runCatching { power?.isInteractive ?: true }.getOrDefault(true)
+                val foregroundNow = visible && interactive
+                delay(if (foregroundNow) 15_000L else 60_000L)
                 // bug 4：登录过隧道但 TUN 不见了 → 自己拉起来（60 s 节流）。
                 runCatching { TsTunnel.autostart(this@WatchService) }
                 runCatching { TsTunnel.ensureTunnel(this@WatchService) }
                 tick++
-                // 息屏时不再每 15s 查通知栏/拉快照：那些查询本身就要跨进程取，
-                // 而锁屏后没人看小组件；把节拍放宽到 60s/120s，亮屏后自然恢复。
-                val interactive = runCatching { power?.isInteractive ?: true }.getOrDefault(true)
                 // 常驻通知可能被「清除全部」或系统清理掉，但服务还活着 —— 补回去。
-                if (interactive || tick % 4 == 0) {
-                    runCatching { reassertForeground() }
-                    runCatching { WidgetRefresher.tick(this@WatchService) }
-                }
-                val refreshEvery = if (interactive) 4 else 8
-                if (tick % refreshEvery == 0) {
-                    runCatching { WidgetRefresher.refresh(this@WatchService) }
+                runCatching { reassertForeground() }
+                runCatching { WidgetRefresher.tick(this@WatchService) }
+                if (foregroundNow) {
+                    if (tick % 4 == 0) {
+                        runCatching { WidgetRefresher.refresh(this@WatchService) }
+                    }
+                } else {
+                    // 息屏时没人看小组件，再省一半网络唤醒（60s 一拍 → 每 2 拍刷新一次）。
+                    if (interactive || tick % 2 == 0) {
+                        runCatching { WidgetRefresher.refresh(this@WatchService) }
+                    }
                 }
             }
         }
