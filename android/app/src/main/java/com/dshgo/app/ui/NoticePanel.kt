@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,21 +17,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.dshgo.app.notify.SessionWatcher
-import com.dshgo.app.ui.theme.DshColor
+import com.dshgo.app.ui.theme.GlacierPrimaryButton
+import com.dshgo.app.ui.theme.GlacierTag
+import com.dshgo.app.ui.theme.GlacierTheme
+import com.dshgo.app.ui.theme.glacierGlass
 import java.util.concurrent.TimeUnit
 
 /**
@@ -49,111 +52,174 @@ fun NoticePanel(
     onClear: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val c = GlacierTheme.colors
     // 通知列表只保留最近一小时：更早的完成记录对「现在要处理什么」没有帮助。
     // 受限于重组时机，这个时间窗口在面板重新打开时会重新计算。
-    val recent = androidx.compose.runtime.remember(notices) {
+    val recent = remember(notices) {
         val cutoff = System.currentTimeMillis() - 3_600_000L
         notices.filter { it.at >= cutoff }
     }
-    Surface(
-        modifier = modifier.width(330.dp),
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 12.dp,
-        tonalElevation = 2.dp,
+    Column(
+        modifier = modifier
+            .width(330.dp)
+            .glacierGlass(shape = RoundedCornerShape(24.dp), strong = true)
+            .padding(vertical = 6.dp),
     ) {
-        Column(Modifier.padding(vertical = 6.dp)) {
-
-            // 开关关着时先给入口 —— 否则用户会以为功能坏了
-            if (!notifyEnabled) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                ) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(
-                            "通知已关闭",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Spacer(Modifier.size(3.dp))
-                        Text(
-                            "开启后，会话回答完成会推送通知（后台也能收到）",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        )
-                        Spacer(Modifier.size(8.dp))
-                        Button(
-                            onClick = onEnableNotify,
-                            modifier = Modifier.heightIn(min = 34.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                horizontal = 16.dp, vertical = 0.dp,
-                            ),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                            ),
+        // 开关关着时先给入口 —— 否则用户会以为功能坏了
+        if (!notifyEnabled) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .glacierGlass(shape = RoundedCornerShape(18.dp), strong = false, withShadow = false)
+                    .padding(14.dp),
+            ) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(c.accentSoft),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Text("开启通知", style = MaterialTheme.typography.labelLarge)
+                            Icon(
+                                painter = painterResource(FnhIcons.Bell),
+                                contentDescription = null,
+                                tint = c.accentSolid,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "通知已关闭",
+                                fontSize = 14.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.text,
+                            )
+                            Spacer(Modifier.size(2.dp))
+                            Text(
+                                "开启后，会话回答完成会推送通知（后台也能收到）",
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                color = c.textDim,
+                            )
                         }
                     }
+                    Spacer(Modifier.size(10.dp))
+                    GlacierPrimaryButton(
+                        text = "开启通知",
+                        onClick = onEnableNotify,
+                        modifier = Modifier.width(132.dp),
+                        height = 38.dp,
+                        fontSize = 13.sp,
+                    )
                 }
             }
+        }
 
-            Row(
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "NOTIFICATIONS",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.4.sp,
+                    color = c.accentSolid,
+                )
+                Spacer(Modifier.size(2.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "通知",
+                        style = androidx.compose.material3.MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 17.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = c.text,
+                    )
+                    if (recent.isNotEmpty()) {
+                        Spacer(Modifier.width(8.dp))
+                        GlacierTag(text = "${recent.size} 条", tint = c.accentSolid, fontSize = 9.sp)
+                    }
+                }
+            }
+            if (recent.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onClear)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            painter = painterResource(FnhIcons.Delete),
+                            contentDescription = null,
+                            tint = c.textDim,
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "清空",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.textDim,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (recent.isEmpty()) {
+            Column(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .glacierGlass(shape = CircleShape, strong = false, withShadow = false),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(FnhIcons.Bell),
+                        contentDescription = null,
+                        tint = c.accentSolid.copy(alpha = 0.86f),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Spacer(Modifier.size(10.dp))
                 Text(
-                    "通知",
-                    style = MaterialTheme.typography.titleSmall,
+                    "最近一小时没有通知",
+                    fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
+                    color = c.text,
                 )
-                if (recent.isNotEmpty()) {
-                    TextButton(onClick = onClear) {
-                        Text("清空", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
+                Spacer(Modifier.size(3.dp))
+                Text(
+                    "会话回答完成时会出现在这里",
+                    fontSize = 11.5.sp,
+                    color = c.textDim,
+                )
             }
-
-            if (recent.isEmpty()) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 22.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        "最近一小时没有通知",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.size(4.dp))
-                    Text(
-                        "会话回答完成时会出现在这里",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.heightIn(max = 360.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        horizontal = 10.dp, vertical = 4.dp,
-                    ),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    items(recent, key = { it.id }) { n ->
-                        NoticeRow(n, onOpen)
-                    }
+        } else {
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 380.dp),
+                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                items(recent, key = { it.id }) { n ->
+                    NoticeRow(n, onOpen)
                 }
             }
         }
@@ -162,28 +228,41 @@ fun NoticePanel(
 
 @Composable
 private fun NoticeRow(notice: SessionWatcher.Notice, onOpen: (SessionWatcher.Notice) -> Unit) {
+    val c = GlacierTheme.colors
     val isError = notice.kind == SessionWatcher.Kind.Error
+    val dotColor = if (isError) c.danger else c.online
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .glacierGlass(shape = RoundedCornerShape(16.dp), strong = false, withShadow = false)
+            .clip(RoundedCornerShape(16.dp))
             .clickable { onOpen(notice) }
-            .padding(horizontal = 8.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.Top,
     ) {
         Box(
             Modifier
-                .padding(top = 5.dp)
-                .size(7.dp)
+                .padding(top = 3.dp)
+                .size(22.dp)
                 .clip(CircleShape)
-                .background(if (isError) DshColor.Danger else DshColor.Running),
-        )
+                .background(dotColor.copy(alpha = if (c.dark) 0.20f else 0.13f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(dotColor),
+            )
+        }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 notice.title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
+                color = c.text,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -194,15 +273,18 @@ private fun NoticeRow(notice: SessionWatcher.Notice, onOpen: (SessionWatcher.Not
                     append(" · ")
                     append(relativeTime(notice.at))
                 },
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isError) DshColor.Danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 10.5.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isError) c.danger else c.textDim,
             )
-            notice.detail?.let {
-                Spacer(Modifier.size(3.dp))
+            notice.detail?.takeIf { it.isNotBlank() }?.let {
+                Spacer(Modifier.size(4.dp))
                 Text(
                     it,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = c.textDim,
                     maxLines = if (isError) 2 else 4,
                     overflow = TextOverflow.Ellipsis,
                 )

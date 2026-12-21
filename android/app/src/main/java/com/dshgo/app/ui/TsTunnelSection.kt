@@ -1,30 +1,41 @@
 package com.dshgo.app.ui
 
 import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dshgo.app.tunnel.TsTunnel
-import com.dshgo.app.ui.theme.DshColor
-import androidx.compose.runtime.LaunchedEffect
+import com.dshgo.app.ui.theme.GlacierSecondaryButton
+import com.dshgo.app.ui.theme.GlacierTag
+import com.dshgo.app.ui.theme.GlacierTheme
+import com.dshgo.app.ui.theme.glacierGlass
 import kotlinx.coroutines.delay
 
 /**
@@ -39,6 +50,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun TsTunnelSection() {
     val ctx = LocalContext.current
+    val c = GlacierTheme.colors
     // 状态文案统一由 TsTunnel.statusText 给（三分：未启动 / 未连接 / 已连接）
     var address by remember { mutableStateOf(TsTunnel.selfAddress(ctx)) }
     var tunnelled by remember { mutableStateOf(TsTunnel.tunUp()) }
@@ -59,45 +71,113 @@ fun TsTunnelSection() {
     SettingsGroupTitle("内嵌 Tailscale")
     Spacer(Modifier.height(8.dp))
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant,
+    val status = TsTunnel.statusText(ctx)
+    val tsError = if (tunnelled) "" else TsTunnel.lastError(ctx)
+    val loggedOut = loginState == TsTunnel.LoginState.LoggedOut
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .glacierGlass(
+                shape = RoundedCornerShape(20.dp),
+                active = tunnelled,
+                strong = true,
+            )
+            .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
     ) {
-        Column(Modifier.padding(start = 14.dp, end = 4.dp, top = 12.dp, bottom = 12.dp)) {
+        Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        buildString {
-                            append(TsTunnel.statusText(ctx))
-                            // 只有真连上才报地址：显示一个用不了的 100.x 只会误导人
-                            if (tunnelled && address.isNotBlank()) append(" · ").append(address)
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .glacierGlass(shape = CircleShape, strong = false, withShadow = false),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(FnhIcons.Shield),
+                        contentDescription = null,
+                        tint = if (tunnelled) c.online else c.accentSolid,
+                        modifier = Modifier.size(19.dp),
                     )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            status,
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        GlacierTag(
+                            text = if (tunnelled) "已连接" else "未连接",
+                            tint = if (tunnelled) c.online else c.textDim,
+                            fontSize = 9.sp,
+                        )
+                    }
+                    Spacer(Modifier.size(2.dp))
                     Text(
                         "Tailscale 账号：${TsTunnel.loginStateText(loginState)}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                        color = if (loginState == TsTunnel.LoginState.LoggedOut) DshColor.Danger
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    val tsError = if (tunnelled) "" else TsTunnel.lastError(ctx)
-                    Text(
-                        if (tsError.isNotBlank()) tsError + "（点「管理」处理）"
-                        else TsTunnel.hint(ctx),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                        color = if (tsError.isNotBlank()) DshColor.Danger
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = if (loggedOut) c.danger else c.textDim,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
-                TextButton(onClick = {
-                    runCatching { ctx.startActivity(Intent(ctx, TunnelLoginActivity::class.java)) }
-                }) {
-                    Text("管理", style = MaterialTheme.typography.labelLarge)
+                Spacer(Modifier.width(8.dp))
+                GlacierSecondaryButton(
+                    text = "管理",
+                    onClick = {
+                        runCatching { ctx.startActivity(Intent(ctx, TunnelLoginActivity::class.java)) }
+                    },
+                    modifier = Modifier.width(72.dp),
+                    height = 38.dp,
+                )
+            }
+
+            // 只有真连上才报地址：显示一个用不了的 100.x 只会误导人
+            if (tunnelled && address.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.fieldBg)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "本机地址",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = c.textDim,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            address,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = c.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
+
+            Spacer(Modifier.height(9.dp))
+            Text(
+                if (tsError.isNotBlank()) tsError + "（点「管理」处理）"
+                else TsTunnel.hint(ctx),
+                fontSize = 11.5.sp,
+                lineHeight = 17.sp,
+                color = if (tsError.isNotBlank()) c.danger else c.textDim,
+            )
         }
     }
     Spacer(Modifier.height(22.dp))

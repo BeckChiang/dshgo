@@ -7,25 +7,27 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.ui.res.painterResource
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -34,16 +36,30 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.remote.Tunnel
-import com.dshgo.app.ui.theme.DshColor
-import com.dshgo.app.ui.theme.DshTheme
 import com.dshgo.app.data.CrashCenter
 import com.dshgo.app.data.EventLog
 import com.dshgo.app.tunnel.TsTunnel
+import com.dshgo.app.ui.theme.GlacierBackground
+import com.dshgo.app.ui.theme.GlacierIconButton
+import com.dshgo.app.ui.theme.GlacierPrimaryButton
+import com.dshgo.app.ui.theme.GlacierSecondaryButton
+import com.dshgo.app.ui.theme.GlacierTag
+import com.dshgo.app.ui.theme.GlacierTheme
+import com.dshgo.app.ui.theme.DshTheme
+import com.dshgo.app.ui.theme.glacierGlass
 import kotlinx.coroutines.delay
 
 /**
@@ -81,8 +97,7 @@ class TunnelLoginActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         EventLog.event(this, "ui.tunnel", "open")
         setContent {
-            // ★ 必须用 App 自己的主题。以前这里挂的是 M3 裸 `MaterialTheme`，
-            //   于是这个二级页是 Material 默认的紫，而外面全是 DSH 蓝 —— 一点进去就「跳品牌」。
+            // ★ 必须用 App 自己的主题（DshTheme 内部提供冰川/DSH 两套色板）。
             DshTheme {
                 TunnelScreen(
                     onStart = { startTunnel() },
@@ -154,6 +169,7 @@ private fun TunnelScreen(
     onDiagnostics: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val c = GlacierTheme.colors
     var state by remember { mutableStateOf("") }
     var address by remember { mutableStateOf("") }
     var loginUrl by remember { mutableStateOf("") }
@@ -181,101 +197,353 @@ private fun TunnelScreen(
     }
     DisposableEffect(Unit) { onDispose { } }
 
-    Scaffold { pad ->
+    val up = tunUp
+    GlacierBackground(Modifier.fillMaxSize()) {
         Column(
-            Modifier
-                .padding(pad)
-                .padding(20.dp)
+            modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            Spacer(Modifier.height(2.dp))
             // 自带返回：这个页面是从设置里点进来的二级页，没有自己的导航栏，
             // 系统返回手势在折叠屏上不总是好使。
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                IconButton(onClick = { (ctx as? android.app.Activity)?.finish() }) {
-                    Icon(
-                        painterResource(FnhIcons.Back),
-                        contentDescription = "返回",
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GlacierIconButton(
+                    painter = painterResource(FnhIcons.Back),
+                    contentDescription = "返回",
+                    onClick = { (ctx as? android.app.Activity)?.finish() },
+                    size = 40.dp,
+                    iconSize = 19.dp,
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "TAILSCALE TUNNEL",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.5.sp,
+                        color = c.accentSolid,
+                    )
+                    Spacer(Modifier.size(2.dp))
+                    Text(
+                        "隧道管理",
+                        fontSize = 23.sp,
+                        lineHeight = 29.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = c.text,
                     )
                 }
-                Text("Tailscale", style = MaterialTheme.typography.headlineSmall)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(c.accentSoft)
+                        .border(1.dp, c.glassBorderHi, RoundedCornerShape(13.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        painter = painterResource(FnhIcons.Shield),
+                        contentDescription = null,
+                        tint = c.accentSolid,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
             }
             Text(
                 "隧道只把本应用放进去，手机其它 App 不走它。",
-                style = MaterialTheme.typography.bodySmall,
                 fontSize = 12.sp,
+                lineHeight = 18.sp,
+                color = c.textDim,
             )
 
-            Spacer(Modifier.height(4.dp))
-            Surface(shape = RoundedCornerShape(12.dp), tonalElevation = 2.dp) {
-                Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                    Text("引擎状态：${state.ifBlank { "未知" }}", fontSize = 14.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "登录状态：${TsTunnel.loginStateText(loginState)}",
-                        fontSize = 13.sp,
-                        color = if (loginState == TsTunnel.LoginState.LoggedOut) DshColor.Danger
-                        else MaterialTheme.colorScheme.onSurface,
+            // 主状态卡：引擎与隧道分开呈现，两者会各自死掉
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .glacierGlass(
+                        shape = RoundedCornerShape(24.dp),
+                        active = up,
+                        strong = true,
                     )
-                    Spacer(Modifier.height(4.dp))
-                    // ★ 以前只显示引擎状态，于是「后端 Running、隧道早没了」时界面照样说
-                    //   「已连接」—— 用户拿着手机怎么都连不上。两件事必须分开显示。
-                    Text(
-                        if (tunUp) "隧道：已建立" else "隧道：未建立",
-                        fontSize = 13.sp,
+                    .padding(18.dp),
+            ) {
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Brush.linearGradient(listOf(c.accentStart, c.accentEnd))),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(FnhIcons.Shield),
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "TUNNEL STATUS",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 1.4.sp,
+                                color = if (up) c.online else c.accentSolid,
+                            )
+                            Spacer(Modifier.size(3.dp))
+                            Text(
+                                if (up) "隧道已建立"
+                                else if (otherVpn) "其它 VPN 正在接管"
+                                else "隧道未建立",
+                                fontSize = 20.sp,
+                                lineHeight = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = c.text,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        GlacierTag(
+                            text = if (up) "已连接" else if (otherVpn) "冲突" else "未连接",
+                            tint = if (up) c.online else if (otherVpn) c.danger else c.textDim,
+                            fontSize = 10.sp,
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(c.fieldBorder.copy(alpha = 0.55f)),
                     )
-                    if (!tunUp) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            statusText,
-                            fontSize = 12.sp,
-                            color = if (otherVpn) DshColor.Danger else MaterialTheme.colorScheme.onSurfaceVariant,
+                    Spacer(Modifier.height(14.dp))
+                    TunnelInfoRow("引擎状态", state.ifBlank { "未知" }, monospace = true)
+                    Spacer(Modifier.height(9.dp))
+                    TunnelInfoRow(
+                        "登录状态",
+                        TsTunnel.loginStateText(loginState),
+                        color = if (loginState == TsTunnel.LoginState.LoggedOut) c.danger else c.text,
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    // ★ 两件事必须分开显示：后端 Running 不代表 TUN 还在
+                    TunnelInfoRow(
+                        "隧道状态",
+                        if (up) "已建立" else "未建立",
+                        color = if (up) c.online else c.text,
+                    )
+                    Spacer(Modifier.height(9.dp))
+                    TunnelInfoRow(
+                        "本机地址",
+                        address.ifBlank { "尚未分配" },
+                        color = if (address.isBlank()) c.textDim else c.text,
+                        monospace = true,
+                    )
+                    if (!up) {
+                        Spacer(Modifier.height(12.dp))
+                        TunnelNotice(
+                            text = statusText,
+                            tint = if (otherVpn) c.danger else c.textDim,
+                            icon = if (otherVpn) FnhIcons.Warning else FnhIcons.Info,
                         )
                     }
                     val tsError = TsTunnel.lastError(ctx)
-                    if (!tunUp && tsError.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(tsError, fontSize = 12.sp, color = DshColor.Danger)
+                    if (!up && tsError.isNotBlank()) {
+                        Spacer(Modifier.height(8.dp))
+                        TunnelNotice(text = tsError, tint = c.danger, icon = FnhIcons.Warning)
                     }
-                    Spacer(Modifier.height(4.dp))
-                    Text("本机地址：${address.ifBlank { "尚未分配" }}", fontSize = 12.sp)
                     if (loginUrl.isNotBlank()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text("待登录：$loginUrl", fontSize = 11.sp, maxLines = 2)
+                        Spacer(Modifier.height(12.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.fieldBg)
+                                .border(1.dp, c.fieldBorder.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                        ) {
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        painter = painterResource(FnhIcons.Key),
+                                        contentDescription = null,
+                                        tint = c.accentSolid,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        "待登录链接",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = c.accentSolid,
+                                    )
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    loginUrl,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.sp,
+                                    lineHeight = 16.sp,
+                                    color = c.text,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             // 按当前状态决定哪个按钮可用：已经 Running 还点「启用」只会在原地转圈，
-            // 没起来时点「停用」也一样 —— 干脆禁用，一屏之内说清能做什么。
-            // 能不能点看的是**隧道**，不是后端：后端 Running 但 TUN 没了的时候，
-            // 「启用隧道」恰恰是用户唯一该点的按钮（点了就会重建）。
-            val up = tunUp
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
+            // 没起来时点「停用」也一样。能不能点看的是**隧道**，不是后端：
+            // 后端 Running 但 TUN 没了的时候，「启用隧道」恰恰是用户唯一该点的按钮。
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                GlacierPrimaryButton(
+                    text = if (up) "隧道已启用" else "启用隧道",
                     onClick = onStart,
                     enabled = !up,
+                    icon = painterResource(FnhIcons.Play),
                     modifier = Modifier.weight(1f),
-                ) { Text(if (up) "隧道已启用" else "启用隧道") }
-                OutlinedButton(
+                    height = 48.dp,
+                    fontSize = 14.sp,
+                )
+                GlacierSecondaryButton(
+                    text = "停用",
                     onClick = onStop,
                     enabled = up || state.isNotBlank(),
+                    icon = painterResource(FnhIcons.Stop),
                     modifier = Modifier.weight(1f),
-                ) { Text("停用") }
+                    height = 48.dp,
+                )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(onClick = onLogin, modifier = Modifier.weight(1f)) { Text("登录 Tailscale") }
-                OutlinedButton(onClick = onLogout, modifier = Modifier.weight(1f)) { Text("退出登录") }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                GlacierPrimaryButton(
+                    text = "登录 Tailscale",
+                    onClick = onLogin,
+                    icon = painterResource(FnhIcons.User),
+                    modifier = Modifier.weight(1f),
+                    height = 48.dp,
+                    fontSize = 14.sp,
+                )
+                GlacierSecondaryButton(
+                    text = "退出登录",
+                    onClick = onLogout,
+                    icon = painterResource(FnhIcons.SignOut),
+                    tint = c.danger,
+                    modifier = Modifier.weight(1f),
+                    height = 48.dp,
+                )
             }
-            OutlinedButton(onClick = onDiagnostics, modifier = Modifier.fillMaxWidth()) {
-                Text("分享诊断日志")
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "登录状态存在应用私有目录，升级不会清；卸载才会清。",
-                fontSize = 11.sp,
+            GlacierSecondaryButton(
+                text = "分享诊断日志",
+                onClick = onDiagnostics,
+                icon = painterResource(FnhIcons.Share),
+                modifier = Modifier.fillMaxWidth(),
+                height = 46.dp,
             )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(c.fieldBg)
+                    .border(1.dp, c.fieldBorder.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    painter = painterResource(FnhIcons.Info),
+                    contentDescription = null,
+                    tint = c.textDim,
+                    modifier = Modifier.size(15.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "登录状态存在应用私有目录，升级不会清；卸载才会清。",
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                    color = c.textDim,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(4.dp))
         }
+    }
+}
+
+@Composable
+private fun TunnelInfoRow(
+    label: String,
+    value: String,
+    color: Color? = null,
+    monospace: Boolean = false,
+) {
+    val c = GlacierTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            fontSize = 12.sp,
+            color = c.textDim,
+            modifier = Modifier.width(74.dp),
+        )
+        Text(
+            value,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Medium,
+            fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+            color = color ?: c.text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun TunnelNotice(
+    text: String,
+    tint: Color,
+    icon: Int,
+) {
+    val c = GlacierTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.fieldBg)
+            .border(1.dp, c.fieldBorder.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(14.dp),
+        )
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text,
+            fontSize = 11.5.sp,
+            lineHeight = 16.5.sp,
+            color = tint,
+            modifier = Modifier.weight(1f),
+        )
     }
 }

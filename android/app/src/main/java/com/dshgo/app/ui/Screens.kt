@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.foundation.layout.defaultMinSize
@@ -106,6 +107,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.dshgo.app.Prefs
 import com.dshgo.app.data.UpdateCheck
 import com.dshgo.app.R
@@ -132,8 +135,12 @@ import kotlin.math.roundToInt
 /** Locked = 宿主开了访问闸门，App 还没解锁。 */
 enum class Screen { Connecting, Setup, Dsh, Locked, Connections }
 
-/** 顶部原生状态条的内容高度（不含状态栏）。 */
-val StripHeight = 44.dp
+/**
+ * 顶部原生状态条的内容高度（不含状态栏）。
+ * 必须与 GlacierStatusStrip 的实际占位一致：上下内边距 4dp + 6dp + 胶囊行高 46dp = 56dp。
+ * 之前写成 44dp 会让 WebView 少让 12dp，状态胶囊压住 DSH 页面顶部。
+ */
+val StripHeight = 56.dp
 
 // ---------------------------------------------------------------------------
 // 连接配置
@@ -2714,315 +2721,469 @@ private fun DeviceDialog(
     val allRows = rows + extras
     var confirmDelete by remember { mutableStateOf(false) }
 
-    AlertDialog(
+    val c = GlacierTheme.colors
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Column {
-                Text(
-                    first.displayName(),
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "${allRows.size} 条通道 · 同一台电脑",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                allRows.forEach { row ->
-                    val st = statuses[row.url]
-                    val current = row.id == activeId
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (current) softAccent(0.10f)
-                        else MaterialTheme.colorScheme.surfaceVariant,
-                        modifier = Modifier.fillMaxWidth(),
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth(0.92f)
+                .fillMaxHeight(0.9f)
+                .glacierGlass(shape = RoundedCornerShape(28.dp), strong = true),
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                // 固定头部：设备标识与关闭按钮不随表单滚动
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 12.dp, top = 18.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Brush.linearGradient(listOf(c.accentStart, c.accentEnd))),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Column(Modifier.padding(12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    channelLabel(row.url),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (channelLabel(row.url) == "Tailscale") DshColor.Accent
-                                    else MaterialTheme.colorScheme.onSurface,
+                        Icon(
+                            painter = painterResource(FnhIcons.Edit),
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "编辑设备",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.4.sp,
+                            color = c.accentSolid,
+                        )
+                        Spacer(Modifier.size(2.dp))
+                        Text(
+                            first.displayName(),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = c.text,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.size(2.dp))
+                        Text(
+                            "${allRows.size} 条通道 · 同一台电脑",
+                            fontSize = 11.5.sp,
+                            color = c.textDim,
+                        )
+                    }
+                    GlacierIconButton(
+                        painter = painterResource(FnhIcons.Close),
+                        contentDescription = "关闭",
+                        onClick = onDismiss,
+                        size = 38.dp,
+                        iconSize = 18.dp,
+                    )
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp),
+                ) {
+                    allRows.forEach { row ->
+                        val st = statuses[row.url]
+                        val current = row.id == activeId
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .glacierGlass(
+                                    shape = RoundedCornerShape(20.dp),
+                                    active = current,
+                                    strong = current,
                                 )
-                                Spacer(Modifier.width(8.dp))
-                                if (current) {
+                                .padding(14.dp),
+                        ) {
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        "当前使用",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = DshColor.Accent,
+                                        channelLabel(row.url),
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (channelLabel(row.url) == "Tailscale") c.accentSolid else c.text,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    if (current) {
+                                        GlacierTag("当前使用", tint = c.accentSolid, fontSize = 9.sp)
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        "${st?.ms ?: 0} ms",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = c.textDim,
                                     )
                                 }
-                                Spacer(Modifier.weight(1f))
-                                Text(
-                                    "${st?.ms ?: 0} ms",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                Spacer(Modifier.height(10.dp))
+                                GlacierTextField(
+                                    value = urls[row.id] ?: row.url,
+                                    onValueChange = { urls[row.id] = it },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    label = "地址",
+                                    singleLine = true,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                    monospace = true,
                                 )
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = urls[row.id] ?: row.url,
-                                onValueChange = { urls[row.id] = it },
-                                modifier = Modifier.fillMaxWidth(),
-                                singleLine = true,
-                                label = { Text("地址") },
-                                shape = RoundedCornerShape(12.dp),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                statusLine(st, false),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = statusColor(st),
-                            )
-                            val extra = buildString {
-                                if (!st?.version.isNullOrBlank()) append("插件 ${st?.version}")
-                                if (st?.needsPassword == true) {
-                                    if (isNotEmpty()) append(" · ")
-                                    append("需要密码")
+                                Spacer(Modifier.height(9.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(statusColor(st)),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        statusLine(st, false),
+                                        fontSize = 11.5.sp,
+                                        lineHeight = 16.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = statusColor(st),
+                                    )
                                 }
-                                if (st?.upstreamReachable == false) {
-                                    if (isNotEmpty()) append(" · ")
-                                    append("dsh web 没起来")
+                                val extra = buildString {
+                                    if (!st?.version.isNullOrBlank()) append("插件 ${st?.version}")
+                                    if (st?.needsPassword == true) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("需要密码")
+                                    }
+                                    if (st?.upstreamReachable == false) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("dsh web 没起来")
+                                    }
                                 }
-                            }
-                            if (extra.isNotEmpty()) {
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    extra,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
+                                if (extra.isNotEmpty()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        extra,
+                                        fontSize = 10.5.sp,
+                                        color = c.textDim,
+                                    )
+                                }
                             }
                         }
+                        Spacer(Modifier.height(10.dp))
                     }
-                    Spacer(Modifier.height(10.dp))
-                }
 
-                TextButton(
-                    onClick = {
-                        val fresh = Connection(
-                            id = "new-" + System.nanoTime(),
-                            name = "",
-                            url = "",
-                            deviceId = first.deviceId,
-                        )
-                        extras = extras + fresh
-                        urls[fresh.id] = ""
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("＋ 再加一条地址（同一台电脑的另一个入口）")
-                }
+                    // 再加一条地址：在本地先加空行，保存时才真正落库
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(c.fieldBg)
+                            .border(1.dp, c.fieldBorder, RoundedCornerShape(16.dp))
+                            .clickable {
+                                val fresh = Connection(
+                                    id = "new-" + System.nanoTime(),
+                                    name = "",
+                                    url = "",
+                                    deviceId = first.deviceId,
+                                )
+                                extras = extras + fresh
+                                urls[fresh.id] = ""
+                            }
+                            .padding(vertical = 12.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                painter = painterResource(FnhIcons.Add),
+                                contentDescription = null,
+                                tint = c.accentSolid,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "再加一条地址（同一台电脑的另一个入口）",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = c.accentSolid,
+                            )
+                        }
+                    }
 
-                Spacer(Modifier.height(12.dp))
-                OutlinedButton(
-                    onClick = {
-                        val app = ctx.applicationContext
-                        lanBusy = true
-                        lanOk = false
-                        lanFetched = null
-                        lanNote = "正在询问电脑端地址…"
-                        scope.launch {
-                            try {
-                                val cm = android.webkit.CookieManager.getInstance()
-                                val cookieOf: (String) -> String? = { u ->
-                                    runCatching { cm.getCookie(u) }.getOrNull()
-                                }
-                                val lanNet = PhysicalNet.lanNetwork(app)
-                                var knownSt: ConnectionProbe.Status? = null
-                                var lan: String? = null
-                                var source = ""
-                                // ① 有已知通道通着：先直接问它（最快，也支持跨网段/外网）。
-                                val probeUrl = rows.firstOrNull {
-                                    statuses[it.url]?.level != ConnectionProbe.Level.Offline
-                                }?.url
-                                if (probeUrl != null) {
-                                    val st0 = runCatching {
-                                        ConnectionProbe.probe(probeUrl, cookieOf(probeUrl), lanNet)
-                                    }.getOrNull()
-                                    knownSt = st0
-                                    if (st0 != null && st0.lanUrls.isNotEmpty()) {
-                                        lan = st0.lanUrls.firstOrNull()
-                                        source = "已知通道"
+                    Spacer(Modifier.height(14.dp))
+                    GlacierSecondaryButton(
+                        text = if (lanBusy) "正在获取…" else "获取电脑端局域网地址",
+                        icon = painterResource(FnhIcons.Wifi),
+                        onClick = {
+                            val app = ctx.applicationContext
+                            lanBusy = true
+                            lanOk = false
+                            lanFetched = null
+                            lanNote = "正在询问电脑端地址…"
+                            scope.launch {
+                                try {
+                                    val cm = android.webkit.CookieManager.getInstance()
+                                    val cookieOf: (String) -> String? = { u ->
+                                        runCatching { cm.getCookie(u) }.getOrNull()
                                     }
-                                }
-                                // ② 已知通道问不到 / 没上报 / 旧地址全失效：在同一局域网里主动要地址
-                                //    —— UDP 广播 + 同网段 TCP 扫描，电脑端 discovery 监听会直接应答当前 LAN 地址。
-                                if (lan == null && lanNet != null) {
-                                    lanNote = "已知地址没问到，正在局域网里主动寻找电脑（UDP 广播 + 同网段扫描）…"
-                                    EventLog.event(app, "discover", "device dialog ask lan address")
-                                    val found = withContext(Dispatchers.IO) { NetScan.discover(app, 6000L) }
-                                    val hit = found.firstOrNull { it.usable } ?: found.firstOrNull()
-                                    if (hit != null) {
-                                        val cand = hit.lanUrls.firstOrNull()
-                                            ?: hit.sourceUrl.takeIf { AutoRoute.isLanUrl(it) }
-                                        if (cand != null) {
-                                            lan = cand
-                                            source = "局域网发现·${hit.via.uppercase()}"
+                                    val lanNet = PhysicalNet.lanNetwork(app)
+                                    var knownSt: ConnectionProbe.Status? = null
+                                    var lan: String? = null
+                                    var source = ""
+                                    // ① 有已知通道通着：先直接问它（最快，也支持跨网段/外网）。
+                                    val probeUrl = rows.firstOrNull {
+                                        statuses[it.url]?.level != ConnectionProbe.Level.Offline
+                                    }?.url
+                                    if (probeUrl != null) {
+                                        val st0 = runCatching {
+                                            ConnectionProbe.probe(probeUrl, cookieOf(probeUrl), lanNet)
+                                        }.getOrNull()
+                                        knownSt = st0
+                                        if (st0 != null && st0.lanUrls.isNotEmpty()) {
+                                            lan = st0.lanUrls.firstOrNull()
+                                            source = "已知通道"
                                         }
                                     }
-                                }
-                                lanFetched = lan
-                                if (lan != null) {
-                                    // 拿到就当场试一次（绑物理网卡，绕开 VPN）。
-                                    lanNote = "已问到 $lan（$source），正在测试连通性…"
-                                    val probe = runCatching {
-                                        ConnectionProbe.probe(lan, cookieOf(lan), PhysicalNet.lanNetwork(app))
-                                    }.getOrNull()
-                                    val level = probe?.level
-                                    val ok = level == ConnectionProbe.Level.Online || level == ConnectionProbe.Level.Locked
-                                    lanOk = ok
-                                    val tag = if (source.isNotEmpty()) "（来源：$source）" else ""
-                                    lanNote = when (level) {
-                                        ConnectionProbe.Level.Online ->
-                                            "电脑当前局域网地址：$lan$tag（可连接）"
-                                        ConnectionProbe.Level.Locked ->
-                                            "电脑当前局域网地址：$lan$tag（可连接，需要登录解锁）"
-                                        ConnectionProbe.Level.NoUpstream ->
-                                            "电脑当前局域网地址：$lan$tag（但电脑端 dsh web 没起来）"
-                                        ConnectionProbe.Level.NoProxy ->
-                                            "电脑当前局域网地址：$lan$tag（电脑端代理未就绪）"
-                                        else -> "电脑当前局域网地址：$lan$tag（暂时连不上，可稍后重试）"
-                                    }
-                                    if (ok) {
-                                        // 同一台电脑的解锁凭据通用：搬到新地址的 cookie jar，点「填入」后不用重新登录。
-                                        runCatching {
-                                            val srcUrl = rows.map { it.url }.firstOrNull { u ->
-                                                cm.getCookie(u).orEmpty().split(';')
-                                                    .any { it.trim().startsWith("dshgo-unlock=") }
+                                    // ② 已知通道问不到 / 没上报 / 旧地址全失效：在同一局域网里主动要地址
+                                    //    —— UDP 广播 + 同网段 TCP 扫描，电脑端 discovery 监听会直接应答当前 LAN 地址。
+                                    if (lan == null && lanNet != null) {
+                                        lanNote = "已知地址没问到，正在局域网里主动寻找电脑（UDP 广播 + 同网段扫描）…"
+                                        EventLog.event(app, "discover", "device dialog ask lan address")
+                                        val found = withContext(Dispatchers.IO) { NetScan.discover(app, 6000L) }
+                                        val hit = found.firstOrNull { it.usable } ?: found.firstOrNull()
+                                        if (hit != null) {
+                                            val cand = hit.lanUrls.firstOrNull()
+                                                ?: hit.sourceUrl.takeIf { AutoRoute.isLanUrl(it) }
+                                            if (cand != null) {
+                                                lan = cand
+                                                source = "局域网发现·${hit.via.uppercase()}"
                                             }
-                                            if (srcUrl != null) {
-                                                val hit = cm.getCookie(srcUrl).orEmpty().split(';')
-                                                    .map { it.trim() }
-                                                    .firstOrNull { it.startsWith("dshgo-unlock=") }
-                                                if (hit != null) {
-                                                    cm.setCookie(lan, "$hit; path=/; max-age=${30 * 24 * 60 * 60}")
-                                                    cm.flush()
+                                        }
+                                    }
+                                    lanFetched = lan
+                                    if (lan != null) {
+                                        // 拿到就当场试一次（绑物理网卡，绕开 VPN）。
+                                        lanNote = "已问到 $lan（$source），正在测试连通性…"
+                                        val probe = runCatching {
+                                            ConnectionProbe.probe(lan, cookieOf(lan), PhysicalNet.lanNetwork(app))
+                                        }.getOrNull()
+                                        val level = probe?.level
+                                        val ok = level == ConnectionProbe.Level.Online || level == ConnectionProbe.Level.Locked
+                                        lanOk = ok
+                                        val tag = if (source.isNotEmpty()) "（来源：$source）" else ""
+                                        lanNote = when (level) {
+                                            ConnectionProbe.Level.Online ->
+                                                "电脑当前局域网地址：$lan$tag（可连接）"
+                                            ConnectionProbe.Level.Locked ->
+                                                "电脑当前局域网地址：$lan$tag（可连接，需要登录解锁）"
+                                            ConnectionProbe.Level.NoUpstream ->
+                                                "电脑当前局域网地址：$lan$tag（但电脑端 dsh web 没起来）"
+                                            ConnectionProbe.Level.NoProxy ->
+                                                "电脑当前局域网地址：$lan$tag（电脑端代理未就绪）"
+                                            else -> "电脑当前局域网地址：$lan$tag（暂时连不上，可稍后重试）"
+                                        }
+                                        if (ok) {
+                                            // 同一台电脑的解锁凭据通用：搬到新地址的 cookie jar，点「填入」后不用重新登录。
+                                            runCatching {
+                                                val srcUrl = rows.map { it.url }.firstOrNull { u ->
+                                                    cm.getCookie(u).orEmpty().split(';')
+                                                        .any { it.trim().startsWith("dshgo-unlock=") }
+                                                }
+                                                if (srcUrl != null) {
+                                                    val hit = cm.getCookie(srcUrl).orEmpty().split(';')
+                                                        .map { it.trim() }
+                                                        .firstOrNull { it.startsWith("dshgo-unlock=") }
+                                                    if (hit != null) {
+                                                        cm.setCookie(lan, "$hit; path=/; max-age=${30 * 24 * 60 * 60}")
+                                                        cm.flush()
+                                                    }
                                                 }
                                             }
                                         }
+                                    } else {
+                                        lanNote = when {
+                                            knownSt == null && lanNet == null ->
+                                                "问不到：已知地址都连不上，且当前不在局域网（未连 Wi-Fi/以太网），无法主动询问电脑"
+                                            knownSt == null ->
+                                                "没问到：已知地址都连不上，局域网内也没发现正在运行的 Fnh Go 电脑端（请确认手机与电脑在同一 Wi-Fi、电脑端已启动、路由器未开 AP 隔离）"
+                                            knownSt.locked ->
+                                                "电脑回了「需要解锁」，拿不到地址列表；局域网内也没发现电脑端应答"
+                                            knownSt.lanUrls.isEmpty() ->
+                                                "电脑在线，但没上报局域网地址；局域网内也没发现电脑端应答"
+                                            else -> "电脑在线，但没有可用的局域网地址"
+                                        }
                                     }
-                                } else {
-                                    lanNote = when {
-                                        knownSt == null && lanNet == null ->
-                                            "问不到：已知地址都连不上，且当前不在局域网（未连 Wi-Fi/以太网），无法主动询问电脑"
-                                        knownSt == null ->
-                                            "没问到：已知地址都连不上，局域网内也没发现正在运行的 Fnh Go 电脑端（请确认手机与电脑在同一 Wi-Fi、电脑端已启动、路由器未开 AP 隔离）"
-                                        knownSt.locked ->
-                                            "电脑回了「需要解锁」，拿不到地址列表；局域网内也没发现电脑端应答"
-                                        knownSt.lanUrls.isEmpty() ->
-                                            "电脑在线，但没上报局域网地址；局域网内也没发现电脑端应答"
-                                        else -> "电脑在线，但没有可用的局域网地址"
-                                    }
+                                } catch (t: Throwable) {
+                                    lanNote = "获取失败：${t.message ?: "未知错误"}"
+                                } finally {
+                                    lanBusy = false
                                 }
-                            } catch (t: Throwable) {
-                                lanNote = "获取失败：${t.message ?: "未知错误"}"
-                            } finally {
-                                lanBusy = false
                             }
-                        }
-                    },
-                    enabled = !lanBusy,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text(if (lanBusy) "正在获取…" else "获取电脑端局域网地址")
-                }
-                if (lanNote.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        lanNote,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (lanOk) DshColor.Running
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                val lanRow = rows.firstOrNull { channelLabel(it.url) == "局域网" }
-                if (lanFetched != null && lanRow != null && urls[lanRow.id] != lanFetched) {
-                    Spacer(Modifier.height(6.dp))
-                    TextButton(
-                        onClick = { urls[lanRow.id] = lanFetched!! },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text("用这个地址替换列表里的局域网地址") }
-                }
-                if (lanFetched != null && lanRow == null) {
-                    Spacer(Modifier.height(6.dp))
-                    TextButton(
-                        onClick = {
-                            val fresh = Connection(
-                                id = "new-" + System.nanoTime(),
-                                name = "",
-                                url = lanFetched!!,
-                                deviceId = first.deviceId,
-                            )
-                            extras = extras + fresh
-                            urls[fresh.id] = lanFetched!!
                         },
+                        enabled = !lanBusy,
                         modifier = Modifier.fillMaxWidth(),
-                    ) { Text("用这个地址添加一条局域网入口") }
-                }
-
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    label = { Text("设备名（可留空）") },
-                    placeholder = { Text("例如：书房的台式机") },
-                    shape = RoundedCornerShape(12.dp),
-                )
-
-                if (confirmDelete) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "再点一次「删除设备」确认：这台电脑的 ${rows.size} 条地址会一起删掉。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = DshColor.Danger,
+                        height = 46.dp,
                     )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onSave(
-                        allRows.map { row ->
-                            val url = Prefs.normalize(urls[row.id] ?: row.url)
-                            if (row.id.startsWith("new-")) {
-                                // 新增行：id 留给存储层生成，带上这台电脑的身份
-                                Connection(
-                                    id = "",
-                                    name = name.trim(),
-                                    url = url,
+                    if (lanNote.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(verticalAlignment = Alignment.Top) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(if (lanOk) c.onlineSoft else c.accentSoft),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    painter = painterResource(if (lanOk) FnhIcons.Check else FnhIcons.Info),
+                                    contentDescription = null,
+                                    tint = if (lanOk) c.online else c.accentSolid,
+                                    modifier = Modifier.size(12.dp),
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                lanNote,
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.5.sp,
+                                color = if (lanOk) c.online else c.textDim,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    val lanRow = rows.firstOrNull { channelLabel(it.url) == "局域网" }
+                    if (lanFetched != null && lanRow != null && urls[lanRow.id] != lanFetched) {
+                        Spacer(Modifier.height(8.dp))
+                        GlacierSecondaryButton(
+                            text = "用这个地址替换列表里的局域网地址",
+                            icon = painterResource(FnhIcons.Check),
+                            tint = c.accentSolid,
+                            onClick = { urls[lanRow.id] = lanFetched!! },
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 42.dp,
+                        )
+                    }
+                    if (lanFetched != null && lanRow == null) {
+                        Spacer(Modifier.height(8.dp))
+                        GlacierSecondaryButton(
+                            text = "用这个地址添加一条局域网入口",
+                            icon = painterResource(FnhIcons.Add),
+                            tint = c.accentSolid,
+                            onClick = {
+                                val fresh = Connection(
+                                    id = "new-" + System.nanoTime(),
+                                    name = "",
+                                    url = lanFetched!!,
                                     deviceId = first.deviceId,
                                 )
-                            } else {
-                                row.copy(name = name.trim(), url = url)
-                            }
-                        },
+                                extras = extras + fresh
+                                urls[fresh.id] = lanFetched!!
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            height = 42.dp,
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        "设备名称",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = c.textDim,
+                        modifier = Modifier.padding(start = 2.dp),
                     )
-                },
-                enabled = allRows.all { !urls[it.id].isNullOrBlank() },
-            ) {
-                Text("保存")
+                    Spacer(Modifier.height(4.dp))
+                    GlacierTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = "设备名（可留空）",
+                        placeholder = "例如：书房的台式机",
+                        singleLine = true,
+                    )
+
+                    if (confirmDelete) {
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(c.dangerSoft)
+                                .border(1.dp, c.danger.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                painter = painterResource(FnhIcons.Warning),
+                                contentDescription = null,
+                                tint = c.danger,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                "再点一次「删除设备」确认：这台电脑的 ${rows.size} 条地址会一起删掉。",
+                                fontSize = 11.5.sp,
+                                lineHeight = 16.sp,
+                                color = c.danger,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+
+                // 固定底栏：删除（两段确认）与保存
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    // 两段式确认：一次点在折叠屏上很容易误触
+                    GlacierSecondaryButton(
+                        text = if (confirmDelete) "确认删除" else "删除设备",
+                        icon = painterResource(if (confirmDelete) FnhIcons.Warning else FnhIcons.Delete),
+                        tint = c.danger,
+                        onClick = { if (confirmDelete) onDeleteAll() else confirmDelete = true },
+                        modifier = Modifier.weight(1f),
+                        height = 48.dp,
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    GlacierPrimaryButton(
+                        text = "保存",
+                        onClick = {
+                            onSave(
+                                allRows.map { row ->
+                                    val url = Prefs.normalize(urls[row.id] ?: row.url)
+                                    if (row.id.startsWith("new-")) {
+                                        // 新增行：id 留给存储层生成，带上这台电脑的身份
+                                        Connection(
+                                            id = "",
+                                            name = name.trim(),
+                                            url = url,
+                                            deviceId = first.deviceId,
+                                        )
+                                    } else {
+                                        row.copy(name = name.trim(), url = url)
+                                    }
+                                },
+                            )
+                        },
+                        enabled = allRows.all { !urls[it.id].isNullOrBlank() },
+                        modifier = Modifier.width(148.dp),
+                        height = 48.dp,
+                        fontSize = 15.sp,
+                    )
+                }
             }
-        },
-        dismissButton = {
-            // 两段式确认：一次点在折叠屏上很容易误触
-            TextButton(onClick = { if (confirmDelete) onDeleteAll() else confirmDelete = true }) {
-                Text(
-                    if (confirmDelete) "确认删除" else "删除设备",
-                    color = DshColor.Danger,
-                )
-            }
-        },
-    )
+        }
+    }
 }
 
 // ---------------- 连接页：两条地址 + 自动选路 ----------------
