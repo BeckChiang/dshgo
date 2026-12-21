@@ -15,11 +15,17 @@ import android.widget.RemoteViews
 import com.dshgo.app.MainActivity
 import com.dshgo.app.Prefs
 import com.dshgo.app.R
+import com.dshgo.app.WatchService
 import com.dshgo.app.data.AutoRoute
 import com.dshgo.app.data.WidgetDevice
 import com.dshgo.app.data.WidgetState
 import com.dshgo.app.data.WidgetStateStore
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** 一次推送要画到桌面上的全部内容；与 [DshWidgetProvider] 的签名比较配合，内容没变就不重复推送。 */
 private data class WidgetViewSpec(
@@ -72,11 +78,35 @@ class DshWidgetProvider : AppWidgetProvider() {
         // 小组件刚被放到桌面（或系统刷新）时，确保状态是活的：
         // 用户可能刚重装、刚重启，SessionWatcher 还没起来。随后顺手拉一次快照
         // ——没网/没配地址时 refresh 内部会静默返回，留着缓存或降级文案。
-        if (Prefs(ctx).notifyEnabled()) SessionWatcher.ensureRunning(ctx)
+        // 同时登记后台兜底闹钟：之后即使进程被杀，也能按分钟自动刷新。
+        WidgetRefreshScheduler.ensureScheduled(ctx)
+        // 开了通知才拉起前台服务（常驻通知是它的功能之一）；没开通知靠闹钟也能刷新。
+        if (Prefs(ctx).notifyEnabled()) WatchService.start(ctx)
         WidgetRefresher.refresh(ctx)
     }
 
     override fun onReceive(ctx: Context, intent: Intent) {
+        // 周期兜底：系统到点唤醒本进程，此时 App 可能没有任何 Activity / 前台服务。
+        if (intent.action == WidgetRefreshScheduler.ACTION_PERIODIC_REFRESH) {
+            WidgetRefreshScheduler.ensureScheduled(ctx)
+            val app = ctx.applicationContext
+            val pending = goAsync()
+            val job = WidgetRefresher.refresh(app)
+            if (job == null) {
+                runCatching { pending.finish() }
+            } else {
+                periodicScope.launch {
+                    try {
+                        // goAsync 的广播执行窗口有限：等本轮结束（通常局域网 <1s），
+                        // 慢网最多等 8s，之后放行系统，避免 ANR。
+                        withTimeoutOrNull(8_000L) { job.join() }
+                    } finally {
+                        runCatching { pending.finish() }
+                    }
+                }
+            }
+            return
+        }
         // 列表重绘的延迟广播：部分启动器会吞掉紧跟在 updateAppWidget 后面的那次
         // notifyAppWidgetViewDataChanged，表现为「切了工作区/数据到了，要再点一下才变」。
         if (intent.action == ACTION_REDRAW_LISTS) {
@@ -139,10 +169,19 @@ class DshWidgetProvider : AppWidgetProvider() {
                 listKeys.remove(it)
             }
         }
+        WidgetRefreshScheduler.ensureScheduled(ctx)
         super.onDeleted(ctx, appWidgetIds)
     }
 
+    override fun onDisabled(ctx: Context) {
+        WidgetRefreshScheduler.ensureScheduled(ctx)
+        super.onDisabled(ctx)
+    }
+
     companion object {
+
+        /** 周期广播里用来等待拉取结束的作用域（进程级，避免持着 goAsync 跑主线程）。 */
+        private val periodicScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
         /** 工作区 id 的 extra 名。 */
         const val EXTRA_WORKSPACE_ID = "workspace_id"

@@ -1,5 +1,27 @@
 # 更新记录
 
+## App 5.0.1 — 2026-12-21（小组件刷新卡死与后台失联修复）
+
+修复 5.0.0 用户反馈：「桌面小组件一直卡在刷新，且 App 不在后台时似乎完全不再刷新」。versionCode `135`，插件版本保持 `2.1.12`。
+
+### 根因
+- **终稿画完仍挂着「刷新中」**：`WidgetRefresher.refresh` 在 `inFlight` 协程内部先画小组件（此刻 `inFlight.isActive` 仍为真，状态文字被追加「 · 刷新中」），随后才清 `inFlight`。如果此时没有下一次重绘（后台服务被系统回收、通知开关未开、或 App 被划掉），终稿就永远停在「刷新中 / 正在拉取会话」。
+- **补跑丢失**：收尾的 `pending` 续跑在协程内部直接再次调用 `refresh()`，此时仍被判为「已在飞」而重新入队；既没有真正开新任务，又把 `pending` 置回，造成手动刷新最多卡 20 秒仍无结果。超时分支也只清了 `inFlight`，没有清 `pendingForce` / `pendingManualTunnel`。
+- **后台没有兜底驱动**：小组件 `updatePeriodMillis = 0`，后台刷新完全依赖 `WatchService`（需打开「会话完成通知」）或进程存活。通知关闭、服务被回收或 App 被划掉后，就没有任何定时刷新来源。
+
+### 修复
+- **刷新生命周期重写**：`WidgetRefresher` 先以 `CoroutineStart.LAZY` 建任务、挂到 `inFlight` 后再启动；完成时在锁内先校验身份并清空 `inFlight` 与所有 pending 标志，用纯函数 `WidgetRefreshPolicy.followUp` 决策「不补跑 / 强制补跑 / 手动失败」，再画终稿。终稿重绘时 `inFlight` 已为空，不再追加「刷新中」；`待处理刷新` 真正开新任务，手动隧道刷新在排队失败或超时时会得到「刷新失败 / 超时 · 原原因」的明确终态并重绘。
+- **超时收尾更干净**：`tick()` 超时同时清掉 `pendingForce` / `pendingManualTunnel` 并取消旧任务，状态回到 `Offline · 超时`，不会残留脏标志。
+- **系统闹钟兜底（约每分钟）**：新增 `WidgetRefreshScheduler`，用 `AlarmManager.setInexactRepeating(ELAPSED_REALTIME_WAKEUP)` 注册 `DshWidgetProvider` 的周期广播（不申请精确闹钟权限，Doze 下由系统批量调度）。有会话/定时任务小组件才注册，全部移除即取消；App 启动、小组件 `onUpdate` / `onDeleted` / `onDisabled`、开机、覆盖安装后都会重新校准。
+- **周期广播不阻塞主线程**：`DshWidgetProvider.onReceive` 处理周期广播时调用 `goAsync()`，在 IO 协程里最多等待本次刷新 8 秒并保证 `finish()`，系统可安全回收进程；通知开关打开时 `onUpdate` 直接 `WatchService.start`，不再依赖 `SessionWatcher.ensureRunning` 的 Activity 上下文。
+- **可单测的调度策略**：新增 `WidgetRefreshPolicy.kt` 与 `WidgetRefreshPolicyTest.kt`（6 项），覆盖补跑、强制、手动失败终态与超时边界。
+
+### 验证
+- 插件测试 `node --test test/*.test.mjs`：5 个文件 40 项全部通过。
+- Android 单元测试 `:app:testDebugUnitTest`：16 个测试类、91 项全部通过，0 失败 0 错误。
+- Release 构建 `:app:assembleRelease` 成功：`com.beck.dshgo`、versionCode `135` / versionName `5.0.1`、targetSdk 35；APK 11,991,929 字节（约 11.44 MB），签名证书 SHA-256 `123c5b5acb05fbcb65f7205dc886e896e7f0d41edb8532d2db0e7482ec118f48`，APK SHA-256 `1450c5d3768328f970fe177dc01dde90f24c4e8e2769b388086d284dc401857a`。
+- 真机回归：本轮构建发版时 `adb devices` 无已连接设备，**尚未在真机上安装验证 5.0.1 的小组件后台刷新**；已通过代码审查、补跑/超时策略单测与编译验证，真机现象待设备恢复后按 README 回归清单第 4 条确认。
+
 ## App 5.0.0 — 2026-12-21（首个 5.0 正式版：后台性能优化、代码整理与完整文档）
 
 本版把 4.6.8 的隧道安全修复、4.6.9 的界面收口与统一日志诊断，连同本轮后台性能优化一起正式发布为 **5.0.0**（versionCode `134`，插件仍为 `2.1.12`，二者版本独立）。

@@ -22,6 +22,8 @@ class BootReceiver : BroadcastReceiver() {
         val action = intent.action ?: return
         if (action != Intent.ACTION_BOOT_COMPLETED && action != "android.intent.action.QUICKBOOT_POWERON") return
         val app = context.applicationContext
+        // 重启后系统会清空闹钟：桌面上还有小组件就先登记兜底刷新（与通知开关无关）。
+        WidgetRefreshScheduler.ensureScheduled(app)
         val p = Prefs(app)
         if (p.entryUrl().isBlank() || !p.notifyEnabled()) return
         WatchService.start(app)

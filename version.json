@@ -1,6 +1,6 @@
 {
-  "version": "5.0.0",
+  "version": "5.0.1",
   "apk": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
   "apkFallback": "https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk",
-  "notes": "Fnh Go 5.0.0：后台更省电省资源（小组件刷新按需、事件流与通知去重、网络切换合并）；侧边栏取消固定即时隐藏、三项设置同行、隧道页精简；统一的日志与诊断页（运行状态、事件日志、崩溃与退出记录，自动限长）；修复停用隧道后自启与抢占 Clash；内嵌 Tailscale 仅代理本 App。"
+  "notes": "Fnh Go 5.0.1：修复桌面小组件刷新结束后仍一直显示「刷新中」/卡住不更新的问题；App 不在后台、进程被回收或未开启常驻通知时，小组件也会由系统闹钟约每分钟自动刷新；重新打开 App、覆盖安装或重启后自动恢复刷新计划。"
 }

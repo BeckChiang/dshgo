@@ -13,6 +13,10 @@ class DshApp : Application() {
     override fun onCreate() {
         super.onCreate()
 
+        // 进程无论因何启动（打开 App、桌面广播、闹钟唤醒）都确保小组件兜底闹钟已登记；
+        // 没有小组件时内部会取消，不留空转唤醒。
+        com.dshgo.app.notify.WidgetRefreshScheduler.ensureScheduled(this)
+
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             CrashLog.record(applicationContext, thread, error)

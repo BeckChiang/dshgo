@@ -28,6 +28,8 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
     override fun onUpdate(ctx: Context, manager: AppWidgetManager, ids: IntArray) {
         // 系统要求重绘（刚放到桌面/重启/改尺寸）时强制推一次。
         push(ctx, force = true)
+        // 定时任务组件同样要能在 App 进程不在时被闹钟兜底刷新。
+        WidgetRefreshScheduler.ensureScheduled(ctx)
         // 卡片被放到桌面或系统刷新时顺手拉一次，别让新卡片停在「还没连上」。
         WidgetRefresher.refresh(ctx)
     }
@@ -39,6 +41,12 @@ class ScheduleWidgetProvider : AppWidgetProvider() {
                 listKeys.remove(it)
             }
         }
+        WidgetRefreshScheduler.ensureScheduled(ctx)
+    }
+
+    override fun onDisabled(ctx: Context) {
+        WidgetRefreshScheduler.ensureScheduled(ctx)
+        super.onDisabled(ctx)
     }
 
     companion object {

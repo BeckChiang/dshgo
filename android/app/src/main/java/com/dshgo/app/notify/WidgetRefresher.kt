@@ -8,6 +8,8 @@ import com.dshgo.app.data.WidgetStateClient
 import com.dshgo.app.data.WidgetStateStore
 import com.dshgo.app.tunnel.TsTunnel
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -350,15 +352,28 @@ object WidgetRefresher {
 
     fun tick(ctx: Context) {
         val app = ctx.applicationContext
-        val flying = inFlight?.isActive == true
-        if (flying && System.currentTimeMillis() - lastStartAt > 20_000L) {
-            runCatching { inFlight?.cancel() }
-            synchronized(this) {
+        val now = System.currentTimeMillis()
+        var timedOutJob: Job? = null
+        var timedOutManual: String? = null
+        synchronized(this) {
+            if (inFlight != null && WidgetRefreshPolicy.isStale(lastStartAt, now)) {
+                timedOutJob = inFlight
+                // 看门狗超时：连同排队状态一起清干净，别让下一轮再被幽灵 pending 牵着走。
                 inFlight = null
                 pending = false
+                pendingForce = false
+                timedOutManual = pendingManualTunnel
+                pendingManualTunnel = null
             }
+        }
+        if (timedOutJob != null) {
+            runCatching { timedOutJob?.cancel() }
             lastOutcome = Outcome.Offline
             lastError = "超时"
+            failStreak = minOf(failStreak + 1, 4)
+            if (timedOutManual != null) {
+                writeManual(app, "刷新超时 · $timedOutManual")
+            }
         }
         DshWidgetProvider.update(app, SessionWatcher.summary.value)
         ScheduleWidgetProvider.update(app)
@@ -390,7 +405,7 @@ object WidgetRefresher {
      *
      * @param force true 时跳过节流（用户点了工作区胶囊，必须立刻看到结果）。
      */
-    fun refresh(ctx: Context, force: Boolean = false, manualTunnel: String? = null) {
+    fun refresh(ctx: Context, force: Boolean = false, manualTunnel: String? = null): Job? {
         val app = ctx.applicationContext
         // 没配入口地址就没有可拉的东西：别发请求，直接留着降级文案。
         if (WidgetDevice.url(app).isBlank()) {
@@ -401,7 +416,7 @@ object WidgetRefresher {
                 writeManual(app, "刷新失败 · 未配置地址 · $manualTunnel")
                 DshWidgetProvider.update(app, SessionWatcher.summary.value)
             }
-            return
+            return null
         }
         synchronized(this) {
             val now = System.currentTimeMillis()
@@ -424,11 +439,13 @@ object WidgetRefresher {
                 // 只有真的在飞时才重绘（statusText 会从「检查中」变「超时」）；
                 // 平时被节流的那一拍内容没变，不再白读缓存、白推一次小组件。
                 if (flying) DshWidgetProvider.update(app, SessionWatcher.summary.value)
-                return
+                return null
             }
             pendingForce = false
             lastStartAt = now
-            inFlight = scope.launch {
+            // LAZY：先把 job 引用写进 inFlight 再启动，避免协程抢跑完成后
+            // finally/收尾看到的还是旧引用或 null。
+            val job = scope.launch(start = CoroutineStart.LAZY) {
                 when (val r = WidgetStateClient.fetch(app)) {
                     is WidgetStateClient.Result.Ok -> {
                         WidgetStateStore.save(app, r.raw)
@@ -480,6 +497,24 @@ object WidgetRefresher {
                         }
                     }
                 }
+                // ★ 先结束在飞状态，再重绘/写结果。
+                //   statusText 依据 inFlight 决定是否追加「刷新中」；如果先把 inFlight 清掉
+                //   再 updateAppWidget，终稿才会是「更新于 HH:mm」而不是「更新于 HH:mm · 刷新中」。
+                //   之前是在 inFlight 仍指向当前协程时重绘，终稿带着「刷新中」，
+                //   而后台没有下一拍就重绘 → 桌面一直卡在「刷新中」，用户 17:38 报的。
+                val me = coroutineContext[Job]
+                val follow = synchronized(this@WidgetRefresher) {
+                    // 超时时 tick 已经把 inFlight 置空并接管了结果，这里别再覆盖。
+                    if (inFlight !== me) return@launch
+                    inFlight = null
+                    val hadPending = pending
+                    val hadForce = pendingForce
+                    val hadManual = pendingManualTunnel
+                    pending = false
+                    pendingForce = false
+                    pendingManualTunnel = null
+                    WidgetRefreshPolicy.followUp(lastOutcome, hadPending, hadForce, hadManual)
+                }
                 // 无论成败都重绘：成功换新数据，失败退回缓存/降级文案。
                 EventLog.event(
                     app,
@@ -488,7 +523,10 @@ object WidgetRefresher {
                 )
                 DshWidgetProvider.update(app, SessionWatcher.summary.value)
                 ScheduleWidgetProvider.update(app)
-                if (manualTunnel != null) {
+                // 若已有更新的手动刷新排在下一轮，别用本轮结果盖掉它的「正在拉取」。
+                val deferManualToFollowUp = follow is WidgetRefreshPolicy.FollowUp.Rerun &&
+                    follow.manualTunnel != null
+                if (manualTunnel != null && !deferManualToFollowUp) {
                     val finalText = when (lastOutcome) {
                         Outcome.Ok -> "已刷新 · $manualTunnel"
                         Outcome.Locked -> "需要解锁 · $manualTunnel"
@@ -498,23 +536,25 @@ object WidgetRefresher {
                     DshWidgetProvider.update(app, SessionWatcher.summary.value)
                     ScheduleWidgetProvider.update(app)
                 }
-                if (pending) {
-                    pending = false
-                    val pt = pendingManualTunnel
-                    pendingManualTunnel = null
-                    val reforce = pendingForce
-                    pendingForce = false
-                    // 补跑一次：这一轮拿到的可能是变化之前的状态。
-                    // 失败时只有被强制排队的请求（如 TUN 刚建立）才补跑一次；
-                    // 普通事件流触发的请求失败后不追着自己跑，避免死循环。
-                    if (lastOutcome == Outcome.Ok || reforce) {
-                        refresh(app, force = true, manualTunnel = pt)
-                    } else if (pt != null) {
-                        writeManual(app, "刷新失败 · $pt")
+                // 补跑一次：这一轮拿到的可能是变化之前的状态。
+                // 上一版在 inFlight 协程内部直接调 refresh，此时 inFlight?.isActive 还是 true，
+                // 新请求又被当成 pending 排队 —— 永远补不上。现在 inFlight 已先置空，能正常开跑。
+                // 失败时只有被强制排队的请求（如 TUN 刚建立）才补跑一次；
+                // 普通事件流触发的请求失败后不追着自己跑，避免死循环。
+                when (follow) {
+                    is WidgetRefreshPolicy.FollowUp.None -> Unit
+                    is WidgetRefreshPolicy.FollowUp.Failed -> {
+                        writeManual(app, "刷新失败 · ${follow.manualTunnel}")
                         DshWidgetProvider.update(app, SessionWatcher.summary.value)
+                    }
+                    is WidgetRefreshPolicy.FollowUp.Rerun -> {
+                        refresh(app, force = follow.force, manualTunnel = follow.manualTunnel)
                     }
                 }
             }
+            inFlight = job
+            job.start()
+            return job
         }
     }
 }

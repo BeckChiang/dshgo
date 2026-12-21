@@ -31,6 +31,8 @@ class UpdateInstalledReceiver : BroadcastReceiver() {
 
         // 装完了，缓存里的安装包就没用了 —— 几个 MB，别留着占地方
         ApkDownloader.clear(context)
+        // 覆盖安装会清掉旧包的闹钟，重启进程后在这里重新登记小组件兜底刷新。
+        WidgetRefreshScheduler.ensureScheduled(context.applicationContext)
 
         val open = Intent(context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)

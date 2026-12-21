@@ -4,7 +4,7 @@
 
 > 把只监听 `127.0.0.1` 的 [DSH（DeepSeek Harness）](https://github.com/deepseek-ai) `dsh web` 安全地延伸到手机：一台电脑一张卡，局域网与 Tailscale 双通道自动选路，移动端界面适配、桌面小组件、常驻通知与审批、统一的日志与诊断。
 
-**当前版本：App `5.0.0`（versionCode `134`） · DSH 插件 `2.1.12`**（两个版本号相互独立，插件版本在 App 设备列表里显示为 `v2.1.x`）。
+**当前版本：App `5.0.1`（versionCode `135`） · DSH 插件 `2.1.12`**（两个版本号相互独立，插件版本在 App 设备列表里显示为 `v2.1.x`）。
 
 Fnh Go 是 [xiazhi88/dshgo](https://github.com/xiazhi88/dshgo)（MIT）的社区分支。上游提供了「局域网反代 + Android WebView App」的完整底座；本分支在此基础上重做了设备与通道管理、内嵌 Tailscale 隧道、冰川珠贝（Glacier）视觉体系、统一日志诊断，并持续优化后台耗电与流量。
 
@@ -25,8 +25,9 @@ Fnh Go 是 [xiazhi88/dshgo](https://github.com/xiazhi88/dshgo)（MIT）的社区
 
 ---
 
-## 5.0.0 亮点
+## 5.0.x 亮点
 
+- **小组件刷新卡死修复与后台兜底（5.0.1）**：刷新完成先清除进行中标志再画终稿，不再停在「刷新中」；补跑/强制/手动失败状态机可单测；`AlarmManager` 约每分钟唤醒刷新，App 不在后台、进程被回收、常驻通知关闭时仍能更新，开机/覆盖安装/重新打开自动恢复计划。
 - **后台更省电、更少无效请求**：小组件刷新按需执行、事件流与通知去重、网络切换抖动合并、固定地址不再重复做 TCP 探活；注入脚本去掉永久 DOM 轮询。
 - **修复停用隧道后自己启动、以及抢占 Clash 等其它 VPN**：所有自动拉起路径只认用户意图；Go 引擎 `establish()` 与系统 `VpnService` 入口双重校验，系统回收重启不再复活服务，遇到其它 VPN 主动退让。
 - **侧边栏取消固定即时隐藏**：打开会话页首屏即隐藏未固定入口，不再需要先点一次。
@@ -40,7 +41,7 @@ Fnh Go 是 [xiazhi88/dshgo](https://github.com/xiazhi88/dshgo)（MIT）的社区
 
 ## 与上游 4.4.3 的主要差别
 
-| 方向 | 上游 dshgo 4.4.3 | 本分支（5.0.0） |
+| 方向 | 上游 dshgo 4.4.3 | 本分支（5.0.x） |
 | --- | --- | --- |
 | 设备管理 | 每条地址一张卡 | 一台电脑一张卡：插件上报 `deviceId`，局域网与 Tailscale 自动归并，显示「N 条通道」 |
 | 连接状态 | 在线 / 不在线 | 四分级：可以连接·需要密码登录 / 连不上 / 转发层未就绪 / 在线（含毫秒与插件版本）；全部不可用显示「断联」 |
@@ -96,7 +97,7 @@ Fnh Go 是 [xiazhi88/dshgo](https://github.com/xiazhi88/dshgo)（MIT）的社区
 - **完成/审批通知**：通过 DSH 事件流实时感知会话状态；完成通知按会话原子认领，每轮只弹一次，带答复摘要；后台内部会话（如 `mnemon-review-*`）不打扰；审批可直接在通知里允许/拒绝。
 - **会话小组件（3×2）**：当前工作区/活动汇总切换、最近活跃或运行中会话、标题与摘要、上下文占比、峰谷、账户余额；工作区胶囊可翻页；支持 `sessions=all` 展示全部有标题会话。
 - **定时任务小组件（3×2）**：列出宿主定时任务的状态与下次时间（`ScheduleListService`）。
-- **小组件按需刷新**：`WidgetRefresher` 串行化拉取、签名比较（`WidgetListSignature`），静态内容没变就不触发列表重建；应用在前台时事件流每 15 秒驱动一次，后台交由 `WatchService` 按息屏/网络状态低频刷新；没有桌面实例时直接跳过；短暂的 HTTP 502 有重试/宽限，避免闪成「未连接」。
+- **小组件刷新与后台保活**：`WidgetRefresher` 串行化拉取、签名比较（`WidgetListSignature`），静态内容没变就不触发列表重建；应用在前台时事件流每 15 秒驱动一次，后台交由 `WatchService` 按息屏/网络状态低频刷新；**即使 App 被划掉、进程被系统回收或未开启常驻通知，`WidgetRefreshScheduler` 也会通过 `AlarmManager` 约每分钟兜底刷新一次**（非精确闹钟，Doze 下由系统合并调度；没有小组件实例时自动取消闹钟）。刷新完成时先清 `inFlight` 再画终稿，避免状态残留「刷新中」；没有桌面实例时直接跳过；短暂的 HTTP 502 有重试/宽限，避免闪成「未连接」。
 
 ### 6. 日志与诊断
 
@@ -141,7 +142,7 @@ dshgo/
 │       ├── MainActivity.kt   # WebView 壳、连接页、设置、生命周期
 │       ├── WatchService.kt   # 常驻前台服务：会话监听、隧道自愈、小组件调度
 │       ├── data/             # 连接存储/探测/自动选路/发现/更新/崩溃中心/事件日志/小组件客户端
-│       ├── notify/           # 常驻通知、完成/审批通知、小组件 Provider 与刷新管线
+│       ├── notify/           # 常驻通知、完成/审批通知、小组件 Provider 与刷新管线（WidgetRefreshPolicy / WidgetRefreshScheduler）
 │       ├── tunnel/           # TsTunnel（内嵌 Tailscale 控制、看门狗、用户意图）
 │       ├── web/              # PageInject（WebView 注入）、SidebarPrefsBridge
 │       └── ui/               # 冰川珠贝主题、连接/设置/隧道/日志与诊断页面
@@ -265,14 +266,14 @@ cd android
 ./gradlew :app:testDebugUnitTest
 ```
 
-包含页面注入脚本（每次注入必须包含侧边栏隐藏逻辑）、通知去重策略、小组件签名/节流、事件日志裁剪、网络地址处理等测试。
+包含页面注入脚本（每次注入必须包含侧边栏隐藏逻辑）、通知去重策略、小组件签名/节流、小组件刷新补跑/超时策略（`WidgetRefreshPolicyTest`）、事件日志裁剪、网络地址处理等测试。
 
 ### 真机回归清单（发版前）
 
 1. **隧道**：Clash 等其它 VPN 运行时，Fnh Go 隧道页显示「冲突」，点启用只提示不拉起；停用 Clash 后在隧道页手动启用，日志只有一次 `start requested`；点「停用」后系统 `Vpn` 日志立即 `DISCONNECTED`，等待 ≥60 秒、切网、灭屏亮屏均不自动重建；Fnh Go 隧道运行时启动 Clash，Fnh Go 应让行且之后不抢回。
 2. **侧边栏**：取消固定某面板后刷新/重进会话页首屏即隐藏；再次固定即时恢复；展开/收起 rail 均正确。
 3. **设置与诊断**：三项分段同行、四选项两行；隧道页右上角信息图标进入统一日志页；运行状态、事件日志、崩溃/退出记录、排查说明正常；分享日志调起系统面板；清空需二次确认。
-4. **后台与小组件**：灭屏后进程稳定、无持续拉取；桌面小组件可切换工作区、刷新不闪「未连接」；通知不重复、清理后能补回。
+4. **后台与小组件**：灭屏后进程稳定、无持续拉取；桌面小组件可切换工作区、刷新不闪「未连接」；放入小组件后把 App 划掉/关闭常驻通知，等待 1–2 分钟观察小组件时间戳仍会前进且状态不再停在「刷新中」；重新打开 App、覆盖安装、重启手机后刷新计划自动恢复；全部移除小组件后闹钟取消；通知不重复、清理后能补回。
 5. **升级**：旧版本覆盖安装后签名一致、数据与登录状态保留。
 
 ---
@@ -285,15 +286,15 @@ cd android
    - `version.json`：`version` 与 `notes`
 2. **更新文档**：`CHANGELOG.md` 顶部新增版本条目；`README.md` 更新当前版本与亮点。
 3. **测试与打包**：`node --test test/*.test.mjs`、`:app:testDebugUnitTest`、`:app:assembleRelease`。
-4. **提交并推送**：提交全部改动并打 tag（如 `git tag v5.0.0`），`git push <remote> main` 与 `git push <remote> v5.0.0`。App 更新检查读取 `main` 分支根目录的 `version.json`，所以发版必须同步更新并推送 `main`。
+4. **提交并推送**：提交全部改动并打 tag（如 `git tag v5.0.1`），`git push <remote> main` 与 `git push <remote> v5.0.1`。App 更新检查读取 `main` 分支根目录的 `version.json`，所以发版必须同步更新并推送 `main`。
 5. **创建 GitHub Release**：
 
    ```bash
    cp android/app/build/outputs/apk/release/app-release.apk FnhGo-latest.apk
-   gh release create v5.0.0 \
+   gh release create v5.0.1 \
      FnhGo-latest.apk \
      version.json \
-     --repo BeckChiang/dshgo --title "Fnh Go 5.0.0" --notes-file CHANGELOG-entry.md --latest
+     --repo BeckChiang/dshgo --title "Fnh Go 5.0.1" --notes-file CHANGELOG-entry.md --latest
    ```
 
    资产文件名必须正好是 `FnhGo-latest.apk` 与 `version.json`（`gh` 的 `path#label` 只改显示标签、不会重命名资产）；`https://github.com/BeckChiang/dshgo/releases/latest/download/FnhGo-latest.apk` 会自动指向最新正式版。
