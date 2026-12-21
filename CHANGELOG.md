@@ -2,7 +2,7 @@
 
 ## App 4.6.6-beck — 2026-12-21（冰川珠贝实验版 · 修复「检查不到更新」）
 - **根因**：App 原先只从 jsDelivr 标签元数据、npm 镜像和 GitHub Releases API 拼版本号。实际核对发现 jsDelivr 元数据停在 `4.6.2-beck`（且 tags 路径直接 404），npm 镜像 `@xiazhi88/dshgo` 是上游包，停在 `2.0.5 / appVersion 4.4.3`；网络访问不到或限流 GitHub API 时，最高只拿到 `4.6.2-beck`，比当前版本旧，于是页面显示「已是最新」。同时 fork 的默认分支 `main` 落后于发布分支 `fnh-go`，本版发布时已将 `main` 快进到 `fnh-go` 当前提交。
-- **版本清单成为事实来源**：`UpdateCheck` 新增读取仓库根目录 `version.json` 的三个入口——jsDelivr 分支镜像（`@fnh-go/version.json`）、raw GitHub（带时间戳绕过缓存）、Release 固定资产 `releases/latest/download/version.json`；发版时同步更新 `version.json` 并主动 purge jsDelivr 分支清单，再把它作为 Release 资产上传。
+- **版本清单成为事实来源**：`UpdateCheck` 新增读取仓库根目录 `version.json` 的三个入口——jsDelivr 默认分支镜像（`@main/version.json`）、raw GitHub 默认分支（带时间戳绕过缓存）、Release 固定资产 `releases/latest/download/version.json`；发版时同步更新 `version.json` 并主动 purge jsDelivr 默认分支清单，再把它作为 Release 资产上传。（实测 `@fnh-go` 分支在 purge 后仍返回旧缓存，而 `@main` 立即刷新，所以清单统一读默认分支。）
 - **并行查询与取最高版本**：六个来源并行请求、总预算 12 秒，按逐段数字比较取最高版本，任一慢源/失效源不再拖住整体；APK 下载地址仍统一用固定资产 `FnhGo-latest.apk`。
 - **不再拿旧缓存冒充最新**：所有来源都查不到时返回「不知道」，手动检查明确显示「检查失败」，自动检查保持静默并在下次启动重试；查询失败不写入 24 小时节流时间戳。
 - **元数据同步**：`package.json` 的 `dshgo.appVersion` 同步为 `4.6.6-beck`；新增 `manifestVersion` 与滞后源对抗的单测。

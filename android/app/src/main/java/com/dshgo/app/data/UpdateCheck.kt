@@ -80,9 +80,9 @@ object UpdateCheck {
      * 发版时再主动 purge jsDelivr 的这条 URL，最新版本就不再受第三方索引延迟影响。
      */
     private const val MANIFEST_CDN =
-        "https://cdn.jsdelivr.net/gh/BeckChiang/dshgo@fnh-go/version.json"
+        "https://cdn.jsdelivr.net/gh/BeckChiang/dshgo@main/version.json"
     private const val MANIFEST_RAW =
-        "https://raw.githubusercontent.com/BeckChiang/dshgo/fnh-go/version.json"
+        "https://raw.githubusercontent.com/BeckChiang/dshgo/main/version.json"
     private const val MANIFEST_RELEASE =
         "https://github.com/BeckChiang/dshgo/releases/latest/download/version.json"
 
