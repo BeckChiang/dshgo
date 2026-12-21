@@ -13,6 +13,7 @@ public final class Prefs {
     private static final String FILE = "dsh_remote";
     private static final String KEY_ENTRY = "entry_url";
     private static final String KEY_LAYOUT = "layout_mode";
+    private static final String KEY_THEME = "theme_mode";
     private static final String KEY_AWAKE = "keep_awake";
     private static final String KEY_SCALE = "ui_scale";
     private static final String KEY_NOTIFY = "notify_enabled";
@@ -55,6 +56,11 @@ public final class Prefs {
     public static final String LAYOUT_MOBILE = "mobile";
     public static final String LAYOUT_DESKTOP = "desktop";
 
+    /** 深浅色：跟随系统 / 固定浅色 / 固定深色。 */
+    public static final String THEME_SYSTEM = "system";
+    public static final String THEME_LIGHT = "light";
+    public static final String THEME_DARK = "dark";
+
     private final SharedPreferences sp;
 
     public Prefs(Context ctx) {
@@ -71,6 +77,17 @@ public final class Prefs {
 
     public void setEntryUrl(String v) {
         sp.edit().putString(KEY_ENTRY, normalize(v)).commit();
+    }
+
+    public String themeMode() {
+        String v = sp.getString(KEY_THEME, THEME_SYSTEM);
+        if (THEME_LIGHT.equals(v) || THEME_DARK.equals(v)) return v;
+        return THEME_SYSTEM;
+    }
+
+    public void setThemeMode(String v) {
+        String mode = THEME_LIGHT.equals(v) || THEME_DARK.equals(v) ? v : THEME_SYSTEM;
+        sp.edit().putString(KEY_THEME, mode).commit();
     }
 
     /**

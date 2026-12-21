@@ -4,6 +4,7 @@ import android.content.Context
 import com.dsh.remote.Prefs
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
@@ -146,12 +147,18 @@ object TsTunnel {
             val oursAlive = runCatching { TailscaleVpnService.isServiceAlive() }.getOrDefault(false)
             // 不能只看 activeNetwork：网络切换瞬间旧 VPN 可能还挂在其它 network 上；
             // 也不能把我们自己尚未建立 TUN 的 VpnService 当成「别人的 VPN」。
-            cm.allNetworks.any { network ->
-                val caps = cm.getNetworkCapabilities(network) ?: return@any false
-                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@any false
+            val checked = HashSet<Network>()
+            fun isOtherVpn(network: Network?): Boolean {
+                if (network == null || !checked.add(network)) return false
+                val caps = cm.getNetworkCapabilities(network) ?: return false
+                if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false
                 // ownerUid 在 API 29+ 为公开字段；低版本没有归属信息，只能以服务存活近似。
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) caps.ownerUid != self else !oursAlive
+                return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) caps.ownerUid != self else !oursAlive
             }
+            // 有些 ROM 的 allNetworks 不包含已经不再默认的 VPN，但 activeNetwork /
+            // 默认网络仍会短暂指向它。逐个补查并去重，避免漏判后去抢别人的 VPN 槽位。
+            if (isOtherVpn(cm.activeNetwork)) return true
+            cm.allNetworks.any { isOtherVpn(it) }
         } catch (t: Throwable) {
             Log.w(TAG, "otherVpnActive: ${t.message}")
             false
@@ -183,8 +190,7 @@ object TsTunnel {
         prefs(ctx).edit().putLong(PREF_REBUILD, now).putLong(PREF_AUTOSTART, now).apply()
         val st = state(ctx)
         com.dshgo.app.data.EventLog.event(ctx, "tunnel", "rebuild: tun missing, state=$st")
-        start(ctx)
-        return true
+        return start(ctx)
     }
 
     /** 记下「这台手机上隧道真的连通过」——自动拉起只对这类设备生效。 */
@@ -220,8 +226,7 @@ object TsTunnel {
         com.dshgo.app.data.EventLog.event(
             ctx, "tunnel", "autostart: tun missing (engine=${engineUp(ctx)})",
         )
-        start(ctx)
-        return true
+        return start(ctx)
     }
 
     /**
@@ -247,8 +252,7 @@ object TsTunnel {
         com.dshgo.app.data.EventLog.event(
             ctx, "tunnel", "recover($reason): tun missing, engine=${engineUp(ctx)}",
         )
-        start(ctx)
-        return true
+        return start(ctx)
     }
 
     /**
@@ -308,9 +312,21 @@ object TsTunnel {
         ""
     }
 
-    fun start(ctx: Context) {
+    /**
+     * 返回是否真的向系统发起了启动。
+     *
+     * Android 同一时刻只允许一条 VPN。即使只是 startService 再等 establish()
+     * 失败，系统也可能在授权/建立阶段把用户已经开着的 VPN 顶掉，所以这里在
+     * 发起前就拒绝；用户的「想连隧道」意图仍然记下来，等对方关闭或网络恢复
+     * 后由 ensureTunnel / recoverOnNetworkChange 自动拉起。
+     */
+    fun start(ctx: Context): Boolean {
         setWants(ctx, true)
         clearError(ctx)
+        if (otherVpnActive(ctx)) {
+            com.dshgo.app.data.EventLog.event(ctx, "tunnel", "start deferred: other VPN active")
+            return false
+        }
         // 事件流水：崩在哪一步全靠它 —— 服务启动、引擎启动、VPN 建立是三个不同的位置。
         com.dshgo.app.data.EventLog.event(ctx, "tunnel", "start requested")
         val intent = Intent(ctx, TailscaleVpnService::class.java)
@@ -321,7 +337,9 @@ object TsTunnel {
         val err = started.exceptionOrNull()
         if (err != null) {
             com.dshgo.app.data.EventLog.event(ctx, "tunnel", "start failed: ${err.javaClass.simpleName}")
+            return false
         }
+        return true
     }
 
     /** 只把引擎拉起来（登录期间不建隧道）。 */

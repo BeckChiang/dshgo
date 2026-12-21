@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import com.dshgo.app.ui.ConnectionsScreen
 import com.dshgo.app.data.ConnectionStore
 import com.dshgo.app.data.AutoRoute
+import androidx.compose.foundation.isSystemInDarkTheme
 import com.dshgo.app.data.NetWatcher
 import com.dshgo.app.data.NetScan
 import com.dshgo.app.data.PhysicalNet
@@ -207,6 +208,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
 
     /** DSH 页面是否已经成功载入过一次（决定能不能往页面里注入 JS）。 */
     private var loaded = false
+    /** 最近一次唤醒 DSH 前端连接控制器的时间，防止页面/网络事件叠加时频繁点击。 */
+    private var lastDshWakeAt = 0L
 
     /**
      * 换路后「自动补一次刷新」的开关。
@@ -376,9 +379,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         super.onResume()
         // 回到前台：页面自己会处理审批，把挂起的撤掉，别让两条链路抢答
         SessionWatcher.onForegroundChanged(true)
+        // 回到前台时，页面里 DSH 自己的连接控制器可能还停在旧网络或离线态：
+        // 主动唤醒一次（online 事件 + 必要时点一下侧栏的“立即重连”）。
+        wakeDshConnection("resume")
+        // 如果内嵌隧道本来就开着但因网络切换/其它 VPN 停用了，回前台立刻补一次恢复。
+        runCatching { TsTunnel.recoverOnNetworkChange(this, "resume") }
         // 顺手刷一次小组件快照：用户刚在 App 里干完活（换了地址、解锁了、开过会话），
         // 桌面上的卡片应该跟上。有网才拉，失败静默留在缓存。
-        WidgetRefresher.refresh(this)
+        WidgetRefresher.refresh(this, force = !TsTunnel.otherVpnActive(this))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -390,6 +398,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         ui = ShellState(
             entryUrl = prefs.entryUrl(),
             layout = prefs.layout(),
+            themeMode = prefs.themeMode(),
             scale = prefs.scale(),
             awake = prefs.keepAwake(),
             notifyEnabled = prefs.notifyEnabled(),
@@ -402,7 +411,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         applyKeepAwake()
 
         setContent {
-            DshTheme {
+            val systemDark = isSystemInDarkTheme()
+            DshTheme(
+                dark = when (ui.themeMode) {
+                    Prefs.THEME_LIGHT -> false
+                    Prefs.THEME_DARK -> true
+                    else -> systemDark
+                },
+            ) {
                 GlacierAdaptiveRoot {
                 Shell(
                     state = ui,
@@ -441,6 +457,8 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                         if (backToList) refreshConnections()
                     },
                     onLayout = ::setLayout,
+                    themeMode = ui.themeMode,
+                    onThemeMode = ::setThemeMode,
                     onScale = ::applyScale,
                     onToggleAwake = ::toggleAwake,
                     onClearSession = ::clearSession,
@@ -456,6 +474,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     // ★ 必须同时关掉设置面板 —— 它是 ModalBottomSheet，
                     //   只改 screen 的话连接页会开在它**后面**，用户看到的还是设置。
                     onOpenConnections = {
+                        // 用户明确回到设备列表：取消进行中的自动选路/自动连接，别让它把界面又带进 DSH。
+                        autoConnectJob?.cancel()
+                        autoConnectGeneration++
                         ui = ui.copy(screen = Screen.Connections, settingsOpen = false, setupForAdd = false)
                         // ★ 从 DSH 回列表要重读 + 重探：切换过网络之后地址可能已经变了，
                         //   列表还挂着旧地址的话，点进去必然连不上（用户实测：要手动点刷新）。
@@ -806,6 +827,9 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     entryRetried = false
                     ui = ui.copy(dshReady = true)
                 }
+                if (ui.screen == Screen.Dsh && ui.pageError == null) {
+                    handler.postDelayed({ if (view === webView) wakeDshConnection("page-commit") }, 250L)
+                }
             }
 
             override fun onPageFinished(view: WebView, url: String) {
@@ -832,6 +856,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     pendingSessionId = null
                     view.evaluateJavascript(setCurrentSessionJs(pending), null)
                     prefs.setLastSessionId(pending)
+                    armPostLoadDshWake(view)
                     return
                 }
 
@@ -841,6 +866,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 // 同样会调 onPageFinished，置回去会把失败界面撤掉、露出原生错误页。
                 if (ui.screen == Screen.Dsh && ui.pageError == null) {
                     ui = ui.copy(dshReady = true, dshError = null)
+                    armPostLoadDshWake(view)
                 }
             }
 
@@ -1589,6 +1615,13 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                 }, 4_200L)
             }
             scheduleAutoConnect("net:$reason", 250L)
+            if (ui.screen == Screen.Dsh && loaded) {
+                handler.postDelayed({
+                    if (gen == envGeneration && !isFinishing && !isDestroyed) {
+                        wakeDshConnection("net:$reason", force = true)
+                    }
+                }, 900L)
+            }
         }
     }
 
@@ -2071,12 +2104,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
     private suspend fun autoConnectNow(reason: String, gen: Int) {
         val appCtx = applicationContext
         if (gen != autoConnectGeneration) return
-        if (ui.connecting) {
-            EventLog.event(appCtx, "route", "auto skipped: connecting")
+        // 自动选路只服务于已经在 DSH 里的重连/补路；设备列表、添加页、锁屏等界面
+        // 绝不能被后台探测顺手带进 DSH（用户反馈：偶尔从设备列表直接跳进了 DSH）。
+        if (ui.screen != Screen.Dsh) {
+            EventLog.event(appCtx, "route", "auto skipped: screen=${ui.screen}")
             return
         }
-        if (ui.screen == Screen.Setup && ConnectionStore.all(appCtx).isNotEmpty()) {
-            EventLog.event(appCtx, "route", "auto skipped: setup screen")
+        if (ui.connecting) {
+            EventLog.event(appCtx, "route", "auto skipped: connecting")
             return
         }
         val cm = CookieManager.getInstance()
@@ -2202,7 +2237,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         }
 
         if (gen != autoConnectGeneration || ui.connecting) return
-        if (ui.screen == Screen.Setup && ConnectionStore.all(appCtx).isNotEmpty()) return
+        if (ui.screen != Screen.Dsh) return
         val conn = latestList.firstOrNull { it.id == choice.id || Prefs.normalize(it.url) == Prefs.normalize(choice.url) }
             ?: Connection(id = choice.id, name = "", url = choice.url, deviceId = choice.deviceId)
         val target = Prefs.normalize(choice.url)
@@ -2245,7 +2280,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (now - lastTunnelRebuildTry < 60_000L) return false
         lastTunnelRebuildTry = now
         EventLog.event(this, "route", "tail dead; auto rebuild tunnel")
-        return runCatching { TsTunnel.start(this); true }
+        return runCatching { TsTunnel.start(this) }
             .onFailure { EventLog.event(this, "route", "auto rebuild failed: ${it.message}") }
             .getOrDefault(false)
     }
@@ -2409,6 +2444,14 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         )
         // 页面没重载，但缩放仍要跟当前设置对齐一次
         webView.evaluateJavascript(scaleJs(prefs.scale()), null)
+        // 复用旧页面不会触发 onPageFinished；此时也唤醒一次 DSH 自己的连接控制器，
+        // 避免切回来只看到“连接异常”而要点旁边的重新连接才恢复。
+        wakeDshConnection("reused-page", force = true)
+        handler.postDelayed({
+            if (::webView.isInitialized && loaded && ui.screen == Screen.Dsh) {
+                wakeDshConnection("reused-settled", force = true)
+            }
+        }, 1200L)
     }
 
     /**
@@ -2478,6 +2521,44 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         if (loaded) webView.evaluateJavascript(scaleJs(prefs.scale()), null)
     }
 
+    /**
+     * 唤醒 DSH 页面自己的连接控制器。
+     *
+     * DSH 前端在浏览器 offline 事件时会把连接标成异常并暂停自动重试；切网/回前台/复用旧页时，
+     * 原生 WebView 不一定补发 online。这里补派发 online/focus，并在侧栏仍是“点击立即重连”时
+     * 点一下它（等价于用户手动点），让页面立即重连而不是停在“连接异常”。
+     */
+    private fun wakeDshConnection(reason: String, force: Boolean = false) {
+        if (!::webView.isInitialized || !loaded) return
+        if (ui.screen != Screen.Dsh || ui.pageError != null) return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastDshWakeAt < 1200L) return
+        lastDshWakeAt = now
+        val js = """
+            (function(){
+              try{window.dispatchEvent(new Event('online'));}catch(e){}
+              try{window.dispatchEvent(new Event('focus'));}catch(e){}
+              var bad=['连接异常，点击立即重连','连接中断，正在重试，点击立即重连','连接异常，刷新重试','Disconnected, reconnect now','Reconnecting, reconnect now'];
+              var els=document.querySelectorAll('button,[role="button"]');
+              for(var i=0;i<els.length;i++){
+                var a=(els[i].getAttribute('aria-label')||'')+' '+(els[i].getAttribute('title')||'')+' '+(els[i].innerText||'');
+                for(var j=0;j<bad.length;j++){
+                  if(a.indexOf(bad[j])>=0){els[i].click();return 'clicked';}
+                }
+              }
+              return 'online';
+            })()
+        """.trimIndent()
+        EventLog.event(this, "web", "wake connection: $reason")
+        runCatching { webView.evaluateJavascript(js, null) }
+    }
+
+    /** 页面刚载入完时前端可能还在水合：载入后稍等片刻再确认一次连接控制器状态。 */
+    private fun armPostLoadDshWake(view: WebView) {
+        handler.postDelayed({ if (view === webView) wakeDshConnection("page-finished", force = true) }, 350L)
+        handler.postDelayed({ if (view === webView) wakeDshConnection("page-settled", force = true) }, 1800L)
+    }
+
     private fun scaleJs(scale: Float): String {
         val v = String.format(java.util.Locale.US, "%.3f", scale)
         return "(function(){try{document.documentElement.style.zoom='" + v +
@@ -2496,6 +2577,11 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         prefs.setLayout(mode)
         ui = ui.copy(layout = mode)
         if (loaded) webView.reload()
+    }
+
+    private fun setThemeMode(mode: String) {
+        prefs.setThemeMode(mode)
+        ui = ui.copy(themeMode = prefs.themeMode())
     }
 
     /** 取主文档、注入、回给 WebView。任何一步不对就返回 null 交回原路。 */
@@ -2746,6 +2832,7 @@ data class ShellState(
      */
     val pageError: String? = null,
     val layout: String = Prefs.LAYOUT_AUTO,
+    val themeMode: String = Prefs.THEME_SYSTEM,
     val scale: Float = Prefs.SCALE_DEFAULT,
     val awake: Boolean = false,
     val settingsOpen: Boolean = false,
@@ -2818,6 +2905,8 @@ private fun Shell(
     onCancelSetup: () -> Unit,
     onSetupBack: () -> Unit,
     onLayout: (String) -> Unit,
+    themeMode: String,
+    onThemeMode: (String) -> Unit,
     onScale: (Float) -> Unit,
     onToggleAwake: () -> Unit,
     onClearSession: () -> Unit,
@@ -3021,6 +3110,7 @@ private fun Shell(
                 onSettings = { wakeStrip(); onOpenSettings() },
                 onHome = { wakeStrip(); onOpenConnections() },
                 onVoice = { wakeStrip(); onVoice() },
+                onCollapse = { onClosePanel(); stripVisible = false; stripTick++ },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
 
@@ -3071,11 +3161,10 @@ private fun Shell(
                 scale = state.scale,
                 onScale = onScale,
                 onLayout = onLayout,
+                themeMode = themeMode,
+                onThemeMode = onThemeMode,
                 onToggleAwake = onToggleAwake,
                 onClearSession = onClearSession,
-                onChangeUrl = onChangeUrl,
-                onOpenConnections = onOpenConnections,
-                connectionCount = state.connections.size,
                 updateLatest = updateLatest,
                 updateNewer = updateNewer,
                 updateChecking = updateChecking,

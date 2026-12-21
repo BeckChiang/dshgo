@@ -929,10 +929,6 @@ fun SettingsSheet(
     /** 这台设备实际能用什么（给说明文字用）。 */
     lockDeviceMethod: String,
     onLockMode: (String) -> Unit,
-    /** 打开连接管理。 */
-    onOpenConnections: () -> Unit,
-    /** 已有几条连接（入口上显示数量）。 */
-    connectionCount: Int,
     /** 应用内下载/安装：idle / downloading / ready / failed。 */
     updatePhase: String,
     updateBytes: Long,
@@ -945,9 +941,11 @@ fun SettingsSheet(
     scale: Float,
     onScale: (Float) -> Unit,
     onLayout: (String) -> Unit,
+    /** 主题模式：system / light / dark。 */
+    themeMode: String,
+    onThemeMode: (String) -> Unit,
     onToggleAwake: () -> Unit,
     onClearSession: () -> Unit,
-    onChangeUrl: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val c = GlacierTheme.colors
@@ -1004,82 +1002,35 @@ fun SettingsSheet(
             }
             Spacer(Modifier.height(20.dp))
 
-            // ── 连接 ─────────────────────────────────────────────────────────
-            SettingsGroupTitle("连接")
+            // 设置里不再管连接（入口/设备/通道全部在设备列表管理），顶部直接放隧道设置。
+            TsTunnelSection()
+
+            // ── 外观 ─────────────────────────────────────────────────────────
+            SettingsGroupTitle("外观")
             Spacer(Modifier.height(8.dp))
 
-            // 入口地址：与内嵌 Tailscale 卡片同构（圆玻璃图标 + 值框 + 同样式按钮）。
-            SettingsCard(padding = PaddingValues(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SettingsBadge(FnhIcons.Key)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "入口地址",
-                                fontSize = 14.sp,
-                                lineHeight = 19.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.text,
-                            )
-                            if (url.isNotBlank()) {
-                                Spacer(Modifier.width(6.dp))
-                                GlacierTag(text = channelLabel(url), tint = c.accentSolid, fontSize = 9.sp)
-                            }
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            if (url.isBlank()) "未设置入口地址" else "当前正在使用的连接入口",
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            color = c.textDim,
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    GlacierSecondaryButton(
-                        text = "更改",
-                        onClick = onChangeUrl,
-                        modifier = Modifier.width(68.dp),
-                        height = 38.dp,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(c.fieldBg)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                ) {
-                    Text(
-                        url.ifEmpty { "未设置" },
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = if (url.isBlank()) c.textDim else c.text,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Spacer(Modifier.height(10.dp))
-
-            // 连接管理入口：同一套圆角、图标、标签与右侧按钮。
-            SettingsCard(padding = PaddingValues(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)) {
+            SettingsCard(padding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)) {
                 SettingsHeaderRow(
-                    icon = FnhIcons.Swap,
-                    title = "连接管理",
-                    subtitle = "切换当前设备，管理已保存的通道",
-                    tag = if (connectionCount > 0) "$connectionCount 个" else null,
-                    trailing = {
-                        GlacierSecondaryButton(
-                            text = "管理",
-                            onClick = onOpenConnections,
-                            modifier = Modifier.width(68.dp),
-                            height = 38.dp,
-                        )
-                    },
+                    icon = FnhIcons.Eye,
+                    title = "深浅色",
+                    subtitle = "跟随系统，或固定使用浅色 / 深色界面",
+                )
+                Spacer(Modifier.height(10.dp))
+                SegmentedControl(
+                    options = listOf(
+                        Prefs.THEME_SYSTEM to "跟随系统",
+                        Prefs.THEME_LIGHT to "浅色",
+                        Prefs.THEME_DARK to "深色",
+                    ),
+                    selected = themeMode,
+                    onSelect = onThemeMode,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "设置后立即生效，连接页、设置面板、锁屏与内嵌隧道页保持一致。",
+                    fontSize = 11.5.sp,
+                    lineHeight = 16.sp,
+                    color = c.textDim,
                 )
             }
 
@@ -1356,10 +1307,6 @@ fun SettingsSheet(
             WidgetDeviceSection()
 
             Spacer(Modifier.height(20.dp))
-
-            TsTunnelSection()
-
-            Spacer(Modifier.height(2.dp))
 
             // ── 安全 ─────────────────────────────────────────────────────────
             SettingsGroupTitle("安全")
@@ -3817,7 +3764,6 @@ private fun GlacierDeviceSummaryCard(
     selected: Boolean,
     onSelect: () -> Unit,
     onEdit: () -> Unit,
-    onRefresh: () -> Unit,
 ) {
     val gc = GlacierTheme.colors
     val view = LocalView.current
@@ -3884,16 +3830,6 @@ private fun GlacierDeviceSummaryCard(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        GlacierIconButton(
-            painter = painterResource(FnhIcons.Refresh),
-            contentDescription = "刷新${group.name}",
-            onClick = onRefresh,
-            size = 30.dp,
-            iconSize = 15.dp,
-            tint = if (probing) gc.textDim else gc.accentSolid,
-            background = false,
-            enabled = !probing,
-        )
         GlacierIconButton(
             painter = painterResource(FnhIcons.Edit),
             contentDescription = "编辑",
@@ -4024,6 +3960,18 @@ fun ConnectionsScreen(
                         ) {
                             Text("我的电脑", style = MaterialTheme.typography.labelSmall, color = gc.textDim, modifier = Modifier.weight(1f))
                             if (groups.isNotEmpty()) GlacierTag("${groups.size} 台", tint = gc.textDim, fontSize = 9.sp)
+                            Spacer(Modifier.width(2.dp))
+                            // 左侧设备列表只放一个“刷新全部设备”，每台电脑自己的刷新在右侧详情里。
+                            GlacierIconButton(
+                                painter = painterResource(FnhIcons.Refresh),
+                                contentDescription = if (probing) "正在检查全部设备" else "刷新全部设备",
+                                onClick = onProbeAll,
+                                size = 28.dp,
+                                iconSize = 15.dp,
+                                tint = if (probing) gc.textDim else gc.accentSolid,
+                                background = false,
+                                enabled = !probing,
+                            )
                         }
                         Spacer(Modifier.height(4.dp))
                         groups.forEach { group ->
@@ -4038,7 +3986,6 @@ fun ConnectionsScreen(
                                     ?: groups.firstOrNull())?.key == group.key,
                                 onSelect = { wideSelectedKey = group.key },
                                 onEdit = { editingRows = group.rows },
-                                onRefresh = { onProbeDevice(group.rows) },
                             )
                             Spacer(Modifier.height(10.dp))
                         }
@@ -4106,29 +4053,16 @@ fun ConnectionsScreen(
                                 Spacer(Modifier.height(9.dp))
                             }
                             Spacer(Modifier.height(2.dp))
-                            Row(
+                            // 展开态的这台设备刷新只放在右侧详情里；列表顶部的刷新全部在左侧。
+                            GlacierSecondaryButton(
+                                text = if (selectedChecking) "检查中…" else "刷新当前设备",
+                                onClick = { onProbeDevice(selected.rows) },
+                                enabled = !selectedChecking,
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                GlacierSecondaryButton(
-                                    text = if (selectedChecking) "检查中…" else "刷新当前设备",
-                                    onClick = { onProbeDevice(selected.rows) },
-                                    enabled = !selectedChecking,
-                                    modifier = Modifier.weight(1f),
-                                    icon = painterResource(FnhIcons.Refresh),
-                                    height = 44.dp,
-                                    tint = if (selectedChecking) gc.textDim else gc.accentSolid,
-                                )
-                                GlacierSecondaryButton(
-                                    text = if (probing) "正在检查全部…" else "刷新全部设备",
-                                    onClick = onProbeAll,
-                                    enabled = !probing,
-                                    modifier = Modifier.weight(1f),
-                                    icon = painterResource(FnhIcons.Refresh),
-                                    height = 44.dp,
-                                    tint = if (probing) gc.textDim else gc.text,
-                                )
-                            }
+                                icon = painterResource(FnhIcons.Refresh),
+                                height = 44.dp,
+                                tint = if (selectedChecking) gc.textDim else gc.accentSolid,
+                            )
                             Spacer(Modifier.height(10.dp))
                             GlacierInfoNote(CONNECTIONS_HELP)
                             Spacer(Modifier.height(22.dp))

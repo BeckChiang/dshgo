@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,8 +41,15 @@ object WidgetRefresher {
 
     /** 请求被节流/合并时记一笔，本轮结束后补跑一次，避免「最后一次状态变化丢了」。 */
     private var pending = false
+    /** 排队中的请求是否来自强制刷新（例如 TUN 刚建立）；失败时也要补跑它。 */
+    private var pendingForce = false
     private var lastStartAt = 0L
     private var pendingManualTunnel: String? = null
+    /** 隧道正在恢复时的迟到重试：等 TUN 起来后再拉，避免一次早到的失败把卡片钉在「未连接」。 */
+    private var tunnelRetryJob: Job? = null
+    private var tunnelRetryCount = 0
+    private const val TUNNEL_RETRY_DELAY_MS = 5_000L
+    private const val TUNNEL_RETRY_MAX = 4
 
     /**
      * 连续失败次数，用来做退避。
@@ -352,6 +360,27 @@ object WidgetRefresher {
     }
 
     /**
+     * 小组件拉取时隧道可能还在握手/重建（切网、App 刚回前台、TUN 刚被拉起）。
+     * 若用户要过隧道而它尚未就绪，几秒后补拉一次；最多补几次，等到 TUN 建立
+     * 回调或下一次手动刷新会立刻恢复，不会无休止地打网络。
+     */
+    private fun scheduleTunnelRetry(app: Context) {
+        val want = runCatching { TsTunnel.wantsTunnel(app) }.getOrDefault(false)
+        val up = runCatching { TsTunnel.tunUp() }.getOrDefault(false)
+        val other = runCatching { TsTunnel.otherVpnActive(app) }.getOrDefault(false)
+        if (!want || up || other) return
+        synchronized(this) {
+            if (tunnelRetryJob?.isActive == true || tunnelRetryCount >= TUNNEL_RETRY_MAX) return
+            tunnelRetryCount++
+            tunnelRetryJob = scope.launch {
+                delay(TUNNEL_RETRY_DELAY_MS)
+                synchronized(this@WidgetRefresher) { tunnelRetryJob = null }
+                refresh(app, force = true)
+            }
+        }
+    }
+
+    /**
      * 拉一次快照并重绘所有小组件实例。
      *
      * @param force true 时跳过节流（用户点了工作区胶囊，必须立刻看到结果）。
@@ -381,6 +410,7 @@ object WidgetRefresher {
                 // 记下来，等这一轮结束后补一次；force 只在健康时不排队（本来就是为了立刻看）。
                 if (flying) {
                     pending = true
+                    if (force) pendingForce = true
                     if (manualTunnel != null) pendingManualTunnel = manualTunnel
                 } else if (manualTunnel != null) {
                     // 极端情况下上次刚启动不足 15s 但 force 已跳过节流，这里不会走到。
@@ -391,6 +421,7 @@ object WidgetRefresher {
                 DshWidgetProvider.update(app, SessionWatcher.summary.value)
                 return
             }
+            pendingForce = false
             lastStartAt = now
             inFlight = scope.launch {
                 when (val r = WidgetStateClient.fetch(app)) {
@@ -400,6 +431,9 @@ object WidgetRefresher {
                         lastState?.let { _state.value = it }
                         lastOutcome = Outcome.Ok
                         failStreak = 0
+                        tunnelRetryCount = 0
+                        runCatching { tunnelRetryJob?.cancel() }
+                        tunnelRetryJob = null
                         lastError = ""
                         lastOkBase = r.base
                         lastOkAt = System.currentTimeMillis()
@@ -437,6 +471,7 @@ object WidgetRefresher {
                             // 所有候选都连不上：电脑可能换了网段（DHCP 续租、路由器重启）。
                             // 扫本网段找 3081（仅 Wi-Fi，内部 60 s 节流，最坏 3 s）。
                             runCatching { com.dshgo.app.data.NetScan.scanIfDue(app) }
+                            scheduleTunnelRetry(app)
                         }
                     }
                 }
@@ -462,9 +497,12 @@ object WidgetRefresher {
                     pending = false
                     val pt = pendingManualTunnel
                     pendingManualTunnel = null
+                    val reforce = pendingForce
+                    pendingForce = false
                     // 补跑一次：这一轮拿到的可能是变化之前的状态。
-                    // 只在健康时补 —— 失败时再补就是自己追自己，永远停不下来。
-                    if (lastOutcome == Outcome.Ok) {
+                    // 失败时只有被强制排队的请求（如 TUN 刚建立）才补跑一次；
+                    // 普通事件流触发的请求失败后不追着自己跑，避免死循环。
+                    if (lastOutcome == Outcome.Ok || reforce) {
                         refresh(app, force = true, manualTunnel = pt)
                     } else if (pt != null) {
                         writeManual(app, "刷新失败 · $pt")

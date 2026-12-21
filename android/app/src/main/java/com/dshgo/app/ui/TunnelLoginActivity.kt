@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.remote.Tunnel
+import com.dshgo.app.Prefs
 import com.dshgo.app.data.CrashCenter
 import com.dshgo.app.data.EventLog
 import com.dshgo.app.tunnel.TsTunnel
@@ -86,8 +88,12 @@ class TunnelLoginActivity : ComponentActivity() {
                 ).show()
                 return@registerForActivityResult
             }
-            TsTunnel.start(this)
-            Toast.makeText(this, "隧道已启动", Toast.LENGTH_SHORT).show()
+            val started = TsTunnel.start(this)
+            Toast.makeText(
+                this,
+                if (started) "隧道已启动" else "隧道未启动：请先关闭其它 VPN（内嵌隧道使用系统 VPN 通道）",
+                if (started) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+            ).show()
         } else {
             Toast.makeText(this, "没有授予 VPN 权限", Toast.LENGTH_SHORT).show()
         }
@@ -98,7 +104,12 @@ class TunnelLoginActivity : ComponentActivity() {
         EventLog.event(this, "ui.tunnel", "open")
         setContent {
             // ★ 必须用 App 自己的主题（DshTheme 内部提供冰川/DSH 两套色板）。
-            DshTheme {
+            val dark = when (Prefs(this).themeMode()) {
+                Prefs.THEME_LIGHT -> false
+                Prefs.THEME_DARK -> true
+                else -> isSystemInDarkTheme()
+            }
+            DshTheme(dark = dark) {
                 TunnelScreen(
                     onStart = { startTunnel() },
                     onStop = { TsTunnel.stop(this); EventLog.event(this, "tunnel.stop", "user") },
@@ -129,8 +140,12 @@ class TunnelLoginActivity : ComponentActivity() {
             consent.launch(prepare)
             return
         }
-        TsTunnel.start(this)
-        Toast.makeText(this, "隧道启动中…", Toast.LENGTH_SHORT).show()
+        val started = TsTunnel.start(this)
+        Toast.makeText(
+            this,
+            if (started) "隧道启动中…" else "隧道未启动：请先关闭其它 VPN，或在诊断页查看原因",
+            if (started) Toast.LENGTH_SHORT else Toast.LENGTH_LONG,
+        ).show()
     }
 
     private fun openLogin() {

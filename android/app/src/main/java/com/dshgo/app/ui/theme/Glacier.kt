@@ -573,6 +573,7 @@ fun GlacierStatusStrip(
     onSettings: () -> Unit,
     onHome: () -> Unit,
     onVoice: () -> Unit,
+    onCollapse: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val c = GlacierTheme.colors
@@ -612,7 +613,7 @@ fun GlacierStatusStrip(
                 Spacer(Modifier.width(7.dp))
                 Text(
                     host.ifEmpty { "DSH" },
-                    modifier = Modifier.widthIn(max = 122.dp),
+                    modifier = Modifier.widthIn(max = if (onCollapse != null) 86.dp else 122.dp),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
@@ -655,6 +656,9 @@ fun GlacierStatusStrip(
             SmallStripIcon(painterResource(FnhIcons.Mic), "语音输入", onVoice)
             SmallStripIcon(painterResource(FnhIcons.Refresh), "重新加载", onReload)
             SmallStripIcon(painterResource(FnhIcons.Settings), "设置", onSettings)
+            if (onCollapse != null) {
+                SmallStripIcon(painterResource(FnhIcons.Close), "收起状态栏", onCollapse)
+            }
         }
     }
 }
