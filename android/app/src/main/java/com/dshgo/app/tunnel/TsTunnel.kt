@@ -56,8 +56,23 @@ object TsTunnel {
         runCatching { Prefs.get(ctx).edit().remove("ts_error").apply() }
     }
 
+    // commit() 而不是 apply()：停用后要立刻落盘，避免紧接着的网络回调/看门狗
+    // 读到旧的 wants=true 又把隧道拉起来（beck.131 停用后自启的根因之一）。
     private fun setWants(ctx: Context, on: Boolean) =
-        prefs(ctx).edit().putBoolean(PREF_WANT, on).apply()
+        prefs(ctx).edit().putBoolean(PREF_WANT, on).commit()
+
+    /**
+     * 另一个 VPN（如 Clash）接管了系统唯一的 VPN 槽位 —— 系统回调 onRevoke。
+     *
+     * 此时必须退让并撤销「用户想连隧道」的意图：否则下一次网络回调 / 看门狗
+     * 看到 wants=true 会立刻回头把槽位抢回来，表现为两个 VPN 互相顶（beck.131）。
+     * 用户想再用隧道时回到隧道页重新点「启用」即可。
+     */
+    fun onRevoked(ctx: Context) {
+        setWants(ctx, false)
+        clearError(ctx)
+        com.dshgo.app.data.EventLog.event(ctx, "tunnel", "revoked: yielded to other VPN, wants=false")
+    }
 
     /** VPN 授权是否已经给过；没给过时要走 [VpnService.prepare]。 */
     fun needsConsent(ctx: Context): Intent? = try {
@@ -209,8 +224,9 @@ object TsTunnel {
      * 系统的 VpnService 被顶掉/回收；只靠 15 s 看门狗不够 —— 进程被杀后
      * 看门狗也不在，回到 App 时隧道还是「没启动」。
      *
-     * 只对**曾经连通过**的设备生效：从没登录过就强行 start 会把一个空引擎
-     * 拉起来白耗电，还会弹授权框打断用户。
+     * 唯一门槛是 [wantsTunnel]（用户明确点过启用且没点停用）。旧版本用
+     *「曾经连通过就允许自动拉起」兜底，结果用户点停用后 wants=false，但只要
+     * everConnected=true，网络回调/看门狗照样把隧道拉起来（beck.131）。
      */
     fun autostart(ctx: Context): Boolean {
         if (runCatching { tunUp() }.getOrDefault(false)) {
@@ -219,7 +235,7 @@ object TsTunnel {
             return false
         }
         if (otherVpnActive(ctx)) return false
-        if (!wantsTunnel(ctx) && !everConnected(ctx)) return false
+        if (!wantsTunnel(ctx)) return false
         val now = System.currentTimeMillis()
         if (now - prefs(ctx).getLong(PREF_AUTOSTART, 0L) < 60_000L) return false
         prefs(ctx).edit().putLong(PREF_AUTOSTART, now).putLong(PREF_REBUILD, now).apply()
@@ -241,7 +257,7 @@ object TsTunnel {
             markEverConnected(ctx)
             return false
         }
-        if (!wantsTunnel(ctx) && !everConnected(ctx)) return false
+        if (!wantsTunnel(ctx)) return false
         if (needsConsent(ctx) != null) return false
         if (otherVpnActive(ctx)) return false
         val now = System.currentTimeMillis()
@@ -269,6 +285,7 @@ object TsTunnel {
             tun && st == "Starting" -> "隧道已建立，正在连后端"
             tun -> "隧道已建立，后端未连接"
             otherVpnActive(ctx) -> "未连接 · 其它 VPN 正在运行（如 Clash）"
+            !wantsTunnel(ctx) -> "未启用"
             needsConsent(ctx) != null -> "未连接 · 需要重新授权"
             !engineUp(ctx) -> "未启动"
             st == "NeedsLogin" -> "未连接 · 需要登录"
@@ -284,7 +301,9 @@ object TsTunnel {
         return when {
             tun -> "隧道只接入本应用，不影响其它 App；与系统 Tailscale 不能同时开。"
             otherVpnActive(ctx) ->
-                "隧道待命：手机已有其它 VPN（如 Clash）占用唯一的 VPN 通道，本应用不会与它同时抢建。Android 同一时间只允许一条 VpnService；要共存请让其它代理改用代理模式（HTTP/SOCKS，不走 VPN）或把 Tailscale 放到路由器上。其它 VPN 关闭或切换网络后会自动重连。"
+                "本应用不会抢占其它 VPN：手机已有其它 VPN（如 Clash）占用唯一的 VPN 通道，隧道不会启动或重建。Android 同一时间只允许一条 VpnService；要共存请让其它代理改用代理模式（HTTP/SOCKS，不走 VPN）或把 Tailscale 放到路由器上。停用其它 VPN 后回到这里点「启用」即可。"
+            !wantsTunnel(ctx) ->
+                "隧道已停用，不会自动重连。需要时点「管理」进入隧道页，再点「启用隧道」。"
             needsConsent(ctx) != null ->
                 "隧道没启动：Android 只允许一个 VPN，用过别的 VPN 后要把授权还回来。点「管理」授权，之后会自动重连。"
             !engineUp(ctx) -> "隧道没启动。出门（蜂窝 / 别人的 Wi-Fi）时点「管理」启动；同一网段可不用。"
@@ -321,12 +340,19 @@ object TsTunnel {
      * 后由 ensureTunnel / recoverOnNetworkChange 自动拉起。
      */
     fun start(ctx: Context): Boolean {
-        setWants(ctx, true)
-        clearError(ctx)
         if (otherVpnActive(ctx)) {
             com.dshgo.app.data.EventLog.event(ctx, "tunnel", "start deferred: other VPN active")
             return false
         }
+        // 只有在真正放行后才记下「用户想连」：被其它 VPN 挡下时不留下 wants=true，
+        // 否则对方一关闭，看门狗就会未经用户同意自动接管槽位。
+        setWants(ctx, true)
+        clearError(ctx)
+        // 记下这次用户发起的启动时间：隧道页 1.2s 轮询里的 ensureTunnel() 只在
+        // 30s 没有重建记录时才会补发 startService，不记的话点一次「启用」会紧接着
+        // 被轮询再发一次 START，导致引擎刚 Established 就被停掉重建（tun0→tun1 抖动）。
+        val now = System.currentTimeMillis()
+        prefs(ctx).edit().putLong(PREF_REBUILD, now).putLong(PREF_AUTOSTART, now).apply()
         // 事件流水：崩在哪一步全靠它 —— 服务启动、引擎启动、VPN 建立是三个不同的位置。
         com.dshgo.app.data.EventLog.event(ctx, "tunnel", "start requested")
         val intent = Intent(ctx, TailscaleVpnService::class.java)
@@ -352,18 +378,23 @@ object TsTunnel {
     fun stop(ctx: Context) {
         setWants(ctx, false)
         clearError(ctx)
-        try {
-            ctx.startService(
-                Intent(ctx, TailscaleVpnService::class.java)
-                    .setAction(TailscaleVpnService.ACTION_STOP),
-            )
-        } catch (t: Throwable) {
-            Log.w(TAG, "stop: ${t.message}")
-            // Android 8+ 后台启动服务可能被拒绝：至少把引擎的 WantRunning 关掉并停掉服务，
-            // 避免「点停用没反应」。
-            runCatching { Tunnel.get(ctx).setWantRunning(false) }
-            runCatching { ctx.stopService(Intent(ctx, TailscaleVpnService::class.java)) }
+        val stopIntent = Intent(ctx, TailscaleVpnService::class.java)
+            .setAction(TailscaleVpnService.ACTION_STOP)
+        val alive = runCatching { TailscaleVpnService.isServiceAlive() }.getOrDefault(false)
+        if (alive) {
+            val delivered = runCatching { ctx.startService(stopIntent) }
+            if (delivered.isSuccess) return
+            Log.w(TAG, "stop: startService failed: ${delivered.exceptionOrNull()?.message}")
         }
+        // 服务不在（或系统拒绝送达 STOP）：不要为了停用把服务重新拉起来。
+        // 退到后台线程直接把引擎的 WantRunning 复位，并兜底 stopService。
+        Thread {
+            runCatching {
+                // 只有引擎已在本进程里活着才去改它；引擎没起来就没什么要停的。
+                if (Tunnel.get(ctx).isEngineUp) Tunnel.get(ctx).setWantRunning(false)
+            }.onFailure { Log.w(TAG, "stop: setWantRunning(false): ${it.message}") }
+            runCatching { ctx.stopService(Intent(ctx, TailscaleVpnService::class.java)) }
+        }.apply { isDaemon = true }.start()
     }
 
     /** 本节点的 tailnet 地址（100.x.y.z），拿不到时返回空串。 */

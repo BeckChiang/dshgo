@@ -155,6 +155,10 @@ object WidgetStateClient {
 
     private const val UNLOCK_COOKIE = "dshgo-unlock"
 
+    /** 按寻找到的物理网络缓存派生客户端，避免每次请求都 newBuilder 一遍。 */
+    @Volatile
+    private var physicalCache: Pair<Network, OkHttpClient>? = null
+
     /**
      * 按 TCP 可达性重排候选地址。
      *
@@ -168,17 +172,17 @@ object WidgetStateClient {
             ctx.getSharedPreferences("dshgo_widget", Context.MODE_PRIVATE)
                 .getString("last_ok_base", "").orEmpty()
         }.getOrDefault("")
-        val preferred = if (lastOk.isNotBlank() && lastOk in bases) {
-            listOf(lastOk) + bases.filter { it != lastOk }
-        } else {
-            bases
+        if (lastOk.isNotBlank() && lastOk in bases) {
+            // 上次成功的那条直接排最前走真正的 HTTP：可达性由这次请求本身确认，
+            // 不再为它额外建一次 TCP 探活 socket；失败时 fetch() 会自然回退到下一条。
+            return listOf(lastOk) + bases.filter { it != lastOk }
         }
-        // 每条 600ms 超时是串行都要等一遍（两条 1.2s）；并发探，总耗时封顶 600ms。
+        // 还没有成功记录（首次连接/地址变更）：每条 600ms 并发探，总耗时封顶 600ms。
         return coroutineScope {
-            val flags = preferred.map { base -> async { base to tcpReachable(base) } }.awaitAll()
+            val flags = bases.map { base -> async { base to tcpReachable(base) } }.awaitAll()
             val reachable = flags.filter { it.second }.map { it.first }
             val others = flags.filterNot { it.second }.map { it.first }
-            if (reachable.isEmpty()) preferred else reachable + others
+            if (reachable.isEmpty()) bases else reachable + others
         }
     }
 
@@ -270,10 +274,13 @@ object WidgetStateClient {
             val c = caps(n) ?: return@firstOrNull false
             !c.hasTransport(NetworkCapabilities.TRANSPORT_VPN) && c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
         } ?: return null
-        return client.newBuilder()
+        physicalCache?.let { (cachedNet, cached) -> if (cachedNet == net) return cached }
+        val built = client.newBuilder()
             .socketFactory(net.socketFactory)
             .connectTimeout(3, TimeUnit.SECONDS)
             .build()
+        physicalCache = net to built
+        return built
     }
 
     /**

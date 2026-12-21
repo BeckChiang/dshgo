@@ -1,5 +1,70 @@
 # 更新记录
 
+## App 5.0.0 — 2026-12-21（首个 5.0 正式版：后台性能优化、代码整理与完整文档）
+
+本版把 4.6.8 的隧道安全修复、4.6.9 的界面收口与统一日志诊断，连同本轮后台性能优化一起正式发布为 **5.0.0**（versionCode `134`，插件仍为 `2.1.12`，二者版本独立）。
+
+### 后台性能与资源占用
+- **小组件刷新降频并只在前台由事件流驱动**：`SessionWatcher` 的小组件心跳由 8 秒改为 15 秒，且仅在 App 前台调用 `WidgetRefresher.refresh`；后台统一交给 `WatchService` 的低频节奏（前台亮屏 15 秒、后台亮屏 60 秒、息屏 60 秒一拍，且息屏每 2 拍、后台亮屏每拍才真正拉取一次），不再前后台两套循环重复拉取。
+- **列表重建广播不再每拍重复发**：`WidgetRefresher` 在节流窗口内（已有请求在飞或距上次开始不足间隔）只做必要的轻量更新，不再每次都调用 `DshWidgetProvider.update()` 触发列表重建；只有真正完成拉取或系统要求刷新时才推送。
+- **没有桌面小组件时零开销**：`DshWidgetProvider.update()` 先检查 `AppWidgetManager` 是否真的存在实例，没有实例直接返回，不再每拍读取磁盘缓存与签名。
+- **通知写入去重**：`NotificationCenter.updateForeground` 以「通道标签 + 摘要内容」为键，内容未变化时不再每 15 秒重建并提交常驻通知；系统清掉通知后仍由 `reassertForeground` 的缺失分支重建。
+- **网络切换抖动合并**：`WatchService` 的 `onAvailable` 回调改为 1.2 秒去抖后再强制刷新，Wi-Fi 与蜂窝同时就绪时只刷一次；`onDestroy` 取消未执行任务。
+- **网络客户端复用**：`WidgetRefresher.syncAddressesFromPc` 不再每次成功探测都新建 `OkHttpClient`，改为复用一个懒加载实例；`WidgetStateClient.physicalClient` 按 `Network` 缓存绑定物理网的派生客户端，网络不变时不重复派生。
+- **固定地址不再重复 TCP 探活**：`WidgetStateClient.reorderByReachability` 在上次成功地址仍可用时直接把它排到最前，不再对全部候选并发建立 600 ms 的 socket 探测；真实 HTTP 拉取失败时再回退到可达性探测。
+- **注入脚本去掉永久轮询**：`PageInject` 侧边栏脚本移除常驻 `setInterval(restore, 700)`，改为 60 ms 去抖 + 按需重试（仅在仍有未生效项时 350 ms 后补一次），`MutationObserver` 只对面板行属性变化与相关节点新增调度，显著减少 WebView 空闲期 JS 开销。
+
+### 功能与界面（4.6.8 / 4.6.9 合并交付）
+- **隧道不抢其它 VPN、停用后不自启**：看门狗/网络变化/回前台/小组件等自动路径只认 `wants`；`TsBuilder.establish()`、`onStartCommand`（含系统 null intent 复活）、`onCreate` 三重校验用户意图与其它 VPN；`onRevoke` 撤销 `wants` 并彻底让行；`START_STICKY` 改 `START_NOT_STICKY`；`ACTION_STOP` 立即断开 tun，服务不在时不再为停用而复活服务；点击启用后的重复 START 抖动一并修复。详见下方 4.6.8 条目。
+- **侧边栏取消固定即时隐藏**：固定列表加载与每次更新时直接维护 `<style id="dshgo-sidebar-hide">`，进入会话页首屏（rail 收起态）即生效，不再需要先展开并点一次面板。
+- **三项分段设置同行显示**：`SegmentedControl` 在选项 ≤3 时单行等宽；解锁方式四项仍为 2×2。
+- **隧道管理页只留主状态**：移除页面内长说明与独立分享按钮，右上角信息图标直达「日志与诊断」；长说明集中到诊断页「排查说明」。
+- **统一日志与诊断**：旧设置诊断区（小组件状态卡、崩溃卡、旧按钮组、通知区事件流诊断）与启动崩溃弹窗全部移除，改为「排查 → 日志与诊断」唯一入口，包含运行状态、统一事件日志、崩溃与退出记录（可展开查看）、排查说明、分享日志（系统分享面板生成诊断包）与需二次确认的清空日志。删除旧的 `Diagnostics` 数值 jsonl；物理网绑定、隧道网络变化/建 VPN 写入 `EventLog`。
+- **日志自动限长**：事件日志约 200 条 / ≤64KB（单条 ≤600 字符）；进程退出记录最多最近 10 条（每条 tombstone ≤48KB）；Java 崩溃记录仅保留 1 份（≤64KB），超出自动清理最旧记录。
+
+### 代码整理与文档
+- 删除无任何引用的死代码 `data/SecretStore.kt`、`ui/DshIcons.kt`，移除仓库根历史临时脚本 `tmp_new_clip.js`（均走系统回收站）。
+- `.gitignore` 新增 `.local/`，避免把本机工具状态当成源码提交。
+- 重写根 [`README.md`](./README.md)：功能详解、仓库结构、工作原理图、插件端点与配置、Android 构建（JDK/SDK/签名/AAR 路径）、测试与真机回归清单、发版流程、安全须知与许可致谢。
+- 版本统一：`android/app/build.gradle.kts` versionCode `134` / versionName `5.0.0`；`package.json` 的 `dshgo.appVersion` 与 `version.json` 同步为 `5.0.0`。
+
+### 验证
+- **插件测试**：`node --test test/*.test.mjs`，5 个测试文件 40 项全部通过（auth/discovery/proxy/version/widget-state）。
+- **Android 单元测试**：`:app:testDebugUnitTest` 通过，15 个测试类 85 项，0 失败 0 错误 0 跳过（含更新后的 `PageInjectTest` 断言：注入脚本包含按需恢复逻辑且不再包含 `setInterval(restore`）。
+- **Release 构建**：`:app:assembleRelease` 成功；APK 11.43 MB，`com.beck.dshgo` versionCode `134` / versionName `5.0.0`，targetSdk 35；签名验证 DN `CN=BeckChiang, OU=dshgo, O=dshgo, L=Shanghai, ST=Shanghai, C=CN`，证书 SHA-256 `123c5b5acb05fbcb65f7205dc886e896e7f0d41edb8532d2db0e7482ec118f48`；APK SHA-256 `df4aa53e461b77221a871eacab3e6bede2e57415898e304ddd27be909f54bce5`。
+- **真机安装与回归（Android 15，2256×2504，USB adb）**：`adb install -r` 覆盖安装成功并启动；连接页正常显示设备与局域网通道 `192.168.31.222:3081`、插件 `v2.1.12`、29 ms；点进会话页后首屏 rail 只显示已固定入口，展开侧栏为「插件 / 自动化任务 / Aris_Dsh / Aris_Wiki / 更多」，确认去掉常驻轮询后的新注入脚本仍能即时隐藏未固定面板。隧道停用不自启、让行 Clash、冲突拦截、隔离、精简设置/隧道页与统一日志诊断页已在 4.6.8 / 4.6.9 真机验证（见下方条目）；本轮优化中的耗电与长期后台收益未做电池仪长测，仅完成代码审查、单测与最终版安装冒烟。
+
+## App 4.6.9-beck — 2026-12-21（冰川珠贝实验版 · 侧边栏即时隐藏、三项设置同行、隧道页精简与统一日志诊断）
+- **侧边栏取消固定的入口打开即隐藏**：之前取消固定的面板只在展开侧栏、手动点过面板按钮之后才隐藏，所以每次重进会话/刷新都要先点一次。现在注入脚本在启动读取已保存的固定列表、以及每次 `push` 更新固定列表时，直接生成并维护 `<style id="dshgo-sidebar-hide">` 隐藏样式（按面板行 `aria-label` 匹配），收起护栏（rail）状态下首屏即隐藏；重新固定时同步移除对应规则，不需要再点一次。
+- **三项设置同行显示**：`SegmentedControl` 改为选项数 ≤3 时单行等宽排布，4 项（解锁方式）仍保持两行两列；深浅色、会话内界面布局的三项不再出现末项单独换行。
+- **隧道管理页只留主状态**：去掉标题下长说明、底部登录状态说明与独立的「分享诊断日志」按钮，仅保留主状态卡与一行主要原因提示；右上角改为信息图标，点按直接进入统一的「日志与诊断」页，原来分散的长篇解释（隧道让行边界、登录状态持久化、会话事件流、日志保留上限）合并到该页的「排查说明」。
+- **统一日志与诊断入口**：设置里的旧诊断区（小组件状态卡、崩溃记录卡、查看/分享/重新采集按钮、通知区事件流诊断与复制信息）和启动时的崩溃弹窗全部移除，替换为「排查 → 日志与诊断」单一入口；新页面含运行状态（隧道/小组件/会话事件流）、统一事件日志、崩溃与退出记录（可展开查看原文）、排查说明，以及「分享日志」（系统分享面板，诊断包）与「清空日志」（需再点一次确认）。删除旧的 `com.dsh.remote.Diagnostics` 数值 jsonl；`SecureStore` 的物理网络绑定与 `TailscaleVpnService` 的网络变化、建 VPN 等事件统一写入 `EventLog`。
+- **日志不会无限增大**：事件日志单文件上限 64KB，超过后自动裁剪为最近约 200 条，单条消息截断到 600 字符；进程退出记录最多保留最近 10 条（每条 tombstone 最多 48KB），Java 崩溃仅保留 1 份（最多 64KB），超出自动清理最旧的记录。
+- **验证（本机真机 adb + 调试构建 CDP 实测，最终版为关闭远程调试的 release）**：
+  - 侧边栏：冷启动进入会话页，rail 收起状态首屏即只显示已固定的 4 个入口，7 个未固定入口（插件市场/IM机器人/画廊/代码评审/OPS 资源观察台/免费搜索/记忆系统）计算样式均为 `display:none`；展开侧栏后同样只剩 4 项；实测取消固定「自动化任务」后保存列表更新且入口立即消失，再从「更多」重新固定后入口恢复、隐藏规则同步移除，设备上的固定列表已还原。
+  - 设置：深浅色（跟随系统/浅色/深色）与界面布局（自动/手机/宽屏）均为单行三项；解锁方式保持 2×2；「排查」分组只剩「日志与诊断」一张入口卡。
+  - 隧道页：只保留状态卡、一行冲突提示与四个操作按钮，右上角信息按钮实测可打开「日志与诊断」页。
+  - 日志页：运行状态、统一事件日志（显示约 200 条 / ≤64KB）、崩溃与退出记录（最近 10 条，可查看）、排查说明四块均正常展示；「分享日志」调起系统分享面板并生成「Fnh Go 诊断包」；点一次「清空日志」仅变为「再点一次确认清空」，不会误清。
+  - 构建与测试：`testDebugUnitTest assembleRelease` 通过，15 个测试类 85 项全部通过、0 失败；release 包已验签并覆盖安装（`versionCode 133` / `versionName 4.6.9-beck`），远程调试开关已恢复为 `BuildConfig.DEBUG`。
+
+## App 4.6.8-beck — 2026-12-21（冰川珠贝实验版 · 修复停用后自启与抢占 Clash）
+- **停用后自己启动（根因）**：`TsTunnel.autostart` / `recoverOnNetworkChange` / `WidgetRefresher.manualTunnelCheck` 原先用「`!wantsTunnel && !everConnected`」当门槛，只要设备曾经连通过（`everConnected=true`），用户点停用写入 `wants=false` 后，隧道一断开导致的默认网络变化（onAvailable）、看门狗、回前台、小组件刷新仍会立刻把服务重新拉起（实测停用后 27ms 即自动重建）。现在所有自动拉起路径一律只认 `wantsTunnel`；`setWants` 改用 `commit()` 同步落盘。
+- **抢占 Clash（根因）**：只用 `TsTunnel.start()` 前置检查 `otherVpnActive` 不够。Go 引擎自身在 `WantRunning=true` 时会再次调用 `TsBuilder.establish()`，而 `onStartCommand`（含系统用 null intent 复活服务）、`onCreate` 都不查用户意图和其它 VPN；另外 `onRevoke` 只复位 WantRunning、不清 `wants`，下一次网络回调又把槽位抢回（系统 Vpn 日志实测 `Switched from clash.meta to com.beck.dshgo` 仅隔 25–116ms）。现在：
+  - `TailscaleVpnService.TsBuilder.establish()` 在 `b.establish()` 之前强制校验：`!wantsTunnel` 或 `otherVpnActive` 直接返回 null，绝不调用系统建立。
+  - `onStartCommand` 对 START / null intent 校验 `wants` 与 `otherVpnActive`，不满足则忽略并停服务；异步启动命令在置 `WantRunning=true` 前后都复检；`START_STICKY` 改为 `START_NOT_STICKY`，系统不再自动复活服务。
+  - `onCreate` 在引擎打开后若用户已停用则复位 `WantRunning=false`；`onRevoke` 回调 `TsTunnel.onRevoked()` 撤销 `wants` 并记录事件，彻底退让给其它 VPN。
+  - `TsTunnel.start()` 改为放行后才写入 `wants=true`，被其它 VPN 挡下时不留「待命」意图，对方关闭后也不会未经用户同意自动接管。提示文案改为「停用其它 VPN 后回到隧道页点启用」。
+- **停用有时不生效**：`ACTION_STOP` 先用 `close()` 立即断开 TUN 并 `stopSelf()`，队列里的 `setWantRunning(false)` 保证最终落定；服务不在时 `TsTunnel.stop()` 不再为了停用而 `startService` 复活服务，改为后台线程直接复位引擎 WantRunning 并兜底 `stopService`。
+- **点启用时的重复启动抖动**：`TsTunnel.start()` 放行后写入 `PREF_REBUILD` / `PREF_AUTOSTART` 时间戳，隧道页 1.2 秒轮询里的 `ensureTunnel()` 不再在点击后立刻补发第二个 START（此前会出现 tun0 刚建立就被停掉重建为 tun1）。
+- **停用后的状态文案**：用户已停用且没有其它 VPN 占用时，状态显示「未启用」、标签显示「已停用」，说明改为「隧道已停用，不会自动重连。需要时点『管理』进入隧道页，再点『启用隧道』」，不再误显示「未连接 · Running」。
+- **验证（本机真机，Android 15 / 2256×2504，adb 实测）**：
+  - 停用：点击「停用」后日志依次为 `tunnel.stop|user` → `vpn.service|stop command` → 系统 `Vpn: setting state=DISCONNECTED, reason=agentDisconnect`；随后等待 70 秒、按 HOME 再回前台、灭屏再亮屏并回前台，均未再出现 start requested / Established by com.beck.dshgo，进程号不变。
+  - 抢占/让行：FnhGo 隧道建立后启动 Clash Meta，系统 `Vpn` 日志 `Switched from com.beck.dshgo to com.github.metacubex.clash.meta` 并在 Clash 侧 `Established ... on tun0`；FnhGo 同时记录 `vpn.service|revoked by system` 与 `tunnel|revoked: yielded to other VPN, wants=false`，之后 60 秒以上无重建、无 Established by com.beck.dshgo，Clash 界面显示运行中并已转发流量。
+  - 冲突拦截：Clash 运行期间在 FnhGo 隧道页点「启用隧道」，界面提示「检测到其它 VPN（如 Clash）正在运行，请先停用它再启用隧道」，日志无 start requested，系统 Vpn 日志仍为 Clash 的 Established。
+  - 启用：无其它 VPN 时空闲状态点「启用隧道」，只出现一次 `tunnel.start|user` / `start requested` / 一条 `start command`，系统 `Established by com.beck.dshgo`（不再有隧道页轮询补发的第二条 START）；`TsTunnel.start()` 记录时间戳后，轮询只做状态刷新。
+  - 停用回归（最终版）：隧道已建立后点「停用」，系统立即 `DISCONNECTED reason=agentDisconnect`，随后 28 秒内无任何启动/重建事件；界面回到「未连接 / 未启用」。
+  - 构建与测试：`testDebugUnitTest assembleRelease` 通过，15 个测试类 85 项全部通过、0 失败；最终 APK 已 `adb install -r` 覆盖安装（versionCode 132 / versionName 4.6.8-beck）并完成上述启用→停用→Clash 接管/重启回归。手机最终状态：Clash Meta 运行中（已转发流量），FnhGo 隧道保持停用且无自动启动。
+
 ## App 4.6.7-beck — 2026-12-21（冰川珠贝实验版 · 第七轮验收修复：隧道让行、页面唤醒与界面收口）
 - **不再关闭/抢占其它 VPN**：`TsTunnel.otherVpnActive` 同时检查 `activeNetwork` 与全部网络并用 ownerUid 排除自己；`TsTunnel.start` 在拉起服务前统一拒绝并保留「想连隧道」意图，不再出现拉起服务或系统授权把正在使用的 Clash 等 VPN 顶掉的情况；`TunnelLoginActivity` 根据启动结果给出明确提示，对方关闭或网络恢复后仍由看门狗/网络回调自动补起隧道。
 - **设备列表不再自动跳进 DSH**：`autoConnectNow` 只服务于已经在 DSH 会话内的重连/补路；停留在设备列表、添加设备页或锁屏时只做探测与状态刷新，不自动连接或切页；主动返回设备列表时取消进行中的自动选路任务。

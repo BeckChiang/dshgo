@@ -202,16 +202,19 @@ public final class SecureStore implements libtailscale.AppContext {
             ConnectivityManager cm =
                 (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
             Network best = physicalNetwork(cm);
-            if (best == null) { Diagnostics.socketBinding(ctx,2); return false; }
+            if (best == null) {
+                com.dshgo.app.data.EventLog.event(ctx, "net", "socket bind skipped: no physical network");
+                return false;
+            }
             // Duplicate ownership through the public API. Closing the wrapper
             // must not close Go's original descriptor. No hidden-field reflection.
             try (ParcelFileDescriptor duplicate=ParcelFileDescriptor.fromFd(fd)) {
                 best.bindSocket(duplicate.getFileDescriptor());
             }
-            Diagnostics.socketBinding(ctx,1);
+            com.dshgo.app.data.EventLog.event(ctx, "net", "socket bound to physical network");
             return true;
         } catch (Exception e) {
-            Diagnostics.socketBinding(ctx,3);
+            com.dshgo.app.data.EventLog.event(ctx, "net", "socket bind failed: " + e.getClass().getSimpleName());
             return false;
         }
     }

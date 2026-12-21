@@ -896,14 +896,6 @@ fun SettingsSheet(
     onToggleNotify: () -> Unit,
     /** 非 null 时说明通知现在有毛病（没授权 / 渠道被静音），直接显示给用户。 */
     notifyProblem: String?,
-    /** 事件流是否连着；通知全靠它。 */
-    streamLive: Boolean,
-    /** 当前靠什么获知会话状态："stream" / "poll" / "down"。 */
-    streamMode: String,
-    /** 最近一次断开的原因（null = 没出过错）。 */
-    streamError: String?,
-    /** 最近收到会话事件的时间，0 = 一条都没收到过。 */
-    lastEventAt: Long,
     onTestNotify: () -> Unit,
     onNotifySettings: () -> Unit,
     /** 本机版本号（BuildConfig.VERSION_NAME）。 */
@@ -950,9 +942,6 @@ fun SettingsSheet(
 ) {
     val c = GlacierTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -1214,89 +1203,6 @@ fun SettingsSheet(
                             fontSize = 11.5.sp,
                             lineHeight = 16.sp,
                             color = c.danger,
-                        )
-                    }
-
-                    SettingsDivider()
-
-                    // 事件流诊断。通知是从这条流里来的，它断了就什么都收不到 ——
-                    // 而以前断了只把状态点变灰，原因哪儿都看不到。
-                    Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            streamLive -> c.online
-                                            streamError != null -> c.danger
-                                            else -> c.textFaint
-                                        },
-                                    ),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                when (streamMode) {
-                                    "stream" -> "事件流已连接"
-                                    "poll" -> "轮询模式（上游不支持事件流）"
-                                    else -> "事件流未连接"
-                                },
-                                fontSize = 12.5.sp,
-                                lineHeight = 17.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = c.text,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (streamLive || streamMode == "poll") {
-                                GlacierTag(
-                                    text = if (streamMode == "poll") "轮询" else "实时",
-                                    tint = if (streamLive && streamMode == "stream") c.online else c.accentSolid,
-                                    fontSize = 9.sp,
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        val detail = when {
-                            streamMode == "poll" ->
-                                "这台电脑上的 DSH 没有 WebSocket 事件流（0.1.2 之前没有），" +
-                                    "已自动改用轮询，通知延迟最多几秒。"
-                            streamError != null -> "上次断开：$streamError"
-                            streamLive && lastEventAt > 0 -> "最近一条会话事件：${relativeTime(lastEventAt)}"
-                            streamLive -> "已连接，还没收到过会话事件"
-                            else -> "正在重连…"
-                        }
-                        Text(
-                            detail,
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            color = if (streamError != null) c.danger else c.textDim,
-                        )
-
-                        // 让用户能把完整诊断贴出来。截图会把长错误压成一行看不清，
-                        // 而这条信息正是定位问题唯一需要的东西。
-                        Spacer(Modifier.height(8.dp))
-                        GlacierSecondaryButton(
-                            text = if (copied) "已复制，粘贴给我即可" else "复制诊断信息",
-                            onClick = {
-                                clipboard.setText(
-                                    AnnotatedString(
-                                        "dshgo 诊断\n" +
-                                            "入口地址：$url\n" +
-                                            "事件流：" + when (streamMode) {
-                                                "stream" -> "已连接（实时）"
-                                                "poll" -> "轮询模式"
-                                                else -> "未连接"
-                                            } + "\n" +
-                                            "断开原因：" + (streamError ?: "（无）") + "\n" +
-                                            "最近事件：" + (if (lastEventAt > 0) relativeTime(lastEventAt) else "从未收到"),
-                                    ),
-                                )
-                                copied = true
-                            },
-                            icon = painterResource(if (copied) FnhIcons.Check else FnhIcons.Copy),
-                            height = 36.dp,
-                            tint = if (copied) c.online else c.text,
                         )
                     }
                 }
@@ -1661,7 +1567,10 @@ private fun SegmentedControl(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            options.chunked(2).forEach { row ->
+            // 两三个选项（深浅色、会话内布局等）排成一行，避免最后一个选项孤零零换行；
+            // 四个及以上（如解锁方式）仍按两列两行排。
+            val rows = if (options.size <= 3) listOf(options) else options.chunked(2)
+            rows.forEach { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1707,7 +1616,7 @@ private fun SegmentedControl(
                             }
                         }
                     }
-                    if (row.size < 2) Spacer(Modifier.weight(1f))
+                    if (row.size < 2 && rows.size > 1) Spacer(Modifier.weight(1f))
                 }
             }
         }
@@ -1719,74 +1628,6 @@ private fun SegmentedControl(
 // 平板右栏：尚未选择会话时的占位
 // ---------------------------------------------------------------------------
 
-
-// ---------------------------------------------------------------------------
-// 崩溃报告
-// ---------------------------------------------------------------------------
-
-/**
- * 上次运行的崩溃栈。
- *
- * 不做自动上报（没有服务器），就地把栈显示出来、一键复制——手机端崩溃往往
- * 只在特定 ROM/系统版本上出现，能把现场带出来就省掉一整轮来回。
- */
-@Composable
-fun CrashDialog(report: String, onDismiss: () -> Unit) {
-    val clipboard = LocalClipboardManager.current
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(
-                "上次运行崩溃了",
-                style = MaterialTheme.typography.titleMedium,
-            )
-        },
-        text = {
-            Column {
-                Text(
-                    "把下面的内容发给我就能定位。也可以直接复制。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(10.dp))
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(260.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (GlacierTheme.colors.dark) Color(0xFF16304F) else Color(0xFFFFFFFF),
-                ) {
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(10.dp),
-                    ) {
-                        SelectionContainer {
-                            Text(
-                                report,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.5.sp,
-                                lineHeight = 14.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                clipboard.setText(AnnotatedString(report))
-                onDismiss()
-            }) { Text("复制并关闭") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
-        },
-    )
-}
 
 // ---------------------------------------------------------------------------
 // 连接中

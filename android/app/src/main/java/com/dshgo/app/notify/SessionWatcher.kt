@@ -97,14 +97,14 @@ object SessionWatcher {
     /**
      * 小组件的低频脉冲：WS 模式下 summary 只在「开跑/跑完」时变化，
      * 上下文占比和余额变的时候它不会动 —— 靠这条 15s 心跳把快照拉新。
-     * 刷新本身有单飞+3s 节流，这里不需要再判断。
+     * 间隔与 WidgetRefresher 的 15s 节流对齐，避免 8s 脉冲有一半被白白丢掉。
      */
     private var pulse: Job? = null
 
     /** 小组件快照心跳间隔：上下文占比/余额变化不产生 summary 事件，靠它兜。 */
-    private const val WIDGET_PULSE_MS = 8_000L
+    private const val WIDGET_PULSE_MS = 15_000L
 
-    /** 退到后台/息屏后的快照心跳：前台 8s 足够灵敏，后台不需要这么密（后台由前台恢复时的 onResume 立即补一次）。 */
+    /** 退到后台后本脉冲只保留低频唤醒；后台的快照刷新统一交给 WatchService 的节拍。 */
     private const val BACKGROUND_PULSE_MS = 120_000L
     private var appContext: Context? = null
 
@@ -318,7 +318,8 @@ object SessionWatcher {
         pulse = scope.launch(Dispatchers.IO) {
             while (isActive) {
                 delay(if (appForeground) WIDGET_PULSE_MS else BACKGROUND_PULSE_MS)
-                appContext?.let { WidgetRefresher.refresh(it) }
+                // 后台由 WatchService 按 60s/120s 节拍统一刷新，这里不再重复拉一轮。
+                if (appForeground) appContext?.let { WidgetRefresher.refresh(it) }
             }
         }
 

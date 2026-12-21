@@ -14,6 +14,7 @@ import com.dshgo.app.notify.WidgetRefresher
 import com.dshgo.app.tunnel.TsTunnel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -47,11 +48,15 @@ class WatchService : Service() {
         fun stop(ctx: Context) {
             runCatching { ctx.stopService(Intent(ctx, WatchService::class.java)) }
         }
+
+        /** 网络切换回调合并窗口：Wi-Fi 漫游/蜂窝切换常连发几次 onAvailable，只拉一次。 */
+        private const val NETWORK_REFRESH_DEBOUNCE_MS = 1_200L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connectivity: android.net.ConnectivityManager? = null
     private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+    private var networkRefreshJob: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -90,7 +95,12 @@ class WatchService : Service() {
                     runCatching { TsTunnel.recoverOnNetworkChange(this@WatchService, "default-network") }
                     runCatching { SessionWatcher.onNetworkAvailable() }
                     com.dshgo.app.data.EventLog.event(this@WatchService, "net", "default network changed")
-                    runCatching { WidgetRefresher.refresh(this@WatchService, force = true) }
+                    // 合并短时间内的连续网络回调，避免每次切换都立刻打一轮 fetched。
+                    networkRefreshJob?.cancel()
+                    networkRefreshJob = scope.launch {
+                        delay(NETWORK_REFRESH_DEBOUNCE_MS)
+                        runCatching { WidgetRefresher.refresh(this@WatchService, force = true) }
+                    }
                 }
             }
             networkCallback = cb
@@ -198,6 +208,7 @@ class WatchService : Service() {
         }
         networkCallback = null
         connectivity = null
+        networkRefreshJob = null
         scope.cancel()
         super.onDestroy()
     }

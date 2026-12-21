@@ -102,23 +102,48 @@ object CrashCenter {
         runCatching { dir(ctx).listFiles()?.forEach { it.delete() } }
     }
 
-    /** 导出用：退出记录 + 事件流水 + 上次 Java 崩溃。 */
+    /** 清空本机全部排查记录：事件日志、退出记录、上次 Java 崩溃。 */
+    fun clearAll(ctx: Context) {
+        runCatching { com.dshgo.app.CrashLog.clear(ctx) }
+        clear(ctx)
+        EventLog.clear(ctx)
+    }
+
+    /** 旧版本留下的独立数值诊断文件（diagnostics 目录）已并入统一事件日志，启动时顺手清掉。 */
+    fun cleanupLegacy(ctx: Context) {
+        runCatching {
+            File(ctx.filesDir, "diagnostics").listFiles()?.forEach { it.delete() }
+        }
+    }
+
+    /** 导出用：运行状态 + 统一事件日志 + 退出记录 + 上次 Java 崩溃。 */
     fun bundle(ctx: Context): String {
         val sb = StringBuilder()
         sb.appendLine("=== Fnh Go 诊断包 ===")
         sb.appendLine("生成时间: ${format(System.currentTimeMillis())}")
+        sb.appendLine("版本: ${com.dshgo.app.BuildConfig.VERSION_NAME} (${com.dshgo.app.BuildConfig.VERSION_CODE})")
+        sb.appendLine("设备: ${Build.MANUFACTURER} ${Build.MODEL} / Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        sb.appendLine()
+        sb.appendLine("=== 运行状态 ===")
+        sb.appendLine("隧道: " + runCatching { com.dshgo.app.tunnel.TsTunnel.statusText(ctx) }.getOrDefault("未知"))
+        val tunnelError = runCatching { com.dshgo.app.tunnel.TsTunnel.lastError(ctx) }.getOrDefault("")
+        if (tunnelError.isNotBlank()) sb.appendLine("隧道上次错误: $tunnelError")
+        sb.appendLine("小组件: " + runCatching { com.dshgo.app.notify.WidgetRefresher.statusText(ctx) }.getOrDefault("未知"))
+        val streamMode = runCatching { com.dshgo.app.notify.SessionWatcher.mode.value.name }.getOrDefault("Unknown")
+        val streamError = runCatching { com.dshgo.app.notify.SessionWatcher.lastError.value }.getOrNull()
+        sb.appendLine("会话事件流: $streamMode" + (streamError?.takeIf { it.isNotBlank() }?.let { "（上次断开：$it）" } ?: ""))
         sb.appendLine()
         sb.appendLine("=== 上次 Java 崩溃 ===")
         sb.appendLine(com.dshgo.app.CrashLog.read(ctx) ?: "（无）")
         sb.appendLine()
         sb.appendLine("=== 进程退出记录（含 native tombstone）===")
-        val files = recent(ctx, 5)
+        val files = recent(ctx, KEEP)
         if (files.isEmpty()) sb.appendLine("（无）")
         for (f in files) {
             sb.appendLine(read(ctx, f))
             sb.appendLine()
         }
-        sb.appendLine("=== 事件流水（最近 200 条）===")
+        sb.appendLine("=== 统一事件日志（最近 200 条，自动滚动清理）===")
         sb.appendLine(EventLog.tail(ctx).ifBlank { "（无）" })
         return sb.toString()
     }

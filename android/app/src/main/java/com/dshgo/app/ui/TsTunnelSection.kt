@@ -72,7 +72,6 @@ fun TsTunnelSection() {
     Spacer(Modifier.height(8.dp))
 
     val status = TsTunnel.statusText(ctx)
-    val tsError = if (tunnelled) "" else TsTunnel.lastError(ctx)
     val loggedOut = loginState == TsTunnel.LoginState.LoggedOut
     Box(
         modifier = Modifier
@@ -113,7 +112,7 @@ fun TsTunnelSection() {
                         )
                         Spacer(Modifier.width(6.dp))
                         GlacierTag(
-                            text = if (tunnelled) "已连接" else "未连接",
+                            text = if (tunnelled) "已连接" else if (status == "未启用") "已停用" else "未连接",
                             tint = if (tunnelled) c.online else c.textDim,
                             fontSize = 9.sp,
                         )
@@ -170,14 +169,7 @@ fun TsTunnelSection() {
                 }
             }
 
-            Spacer(Modifier.height(9.dp))
-            Text(
-                if (tsError.isNotBlank()) tsError + "（点「管理」处理）"
-                else TsTunnel.hint(ctx),
-                fontSize = 11.5.sp,
-                lineHeight = 17.sp,
-                color = if (tsError.isNotBlank()) c.danger else c.textDim,
-            )
+            // 不复述长篇解释：状态行已给出主要原因，完整说明统一放在「日志与诊断」。
         }
     }
     Spacer(Modifier.height(22.dp))

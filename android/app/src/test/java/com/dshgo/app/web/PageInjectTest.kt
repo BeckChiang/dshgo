@@ -114,6 +114,7 @@ class PageInjectTest {
         assertTrue("应识别取消固定按钮", js.contains("panelUnpin"))
         assertTrue("应识别侧栏固定按钮", js.contains("pinButton"))
         assertTrue("应观察面板列表变化", js.contains("MutationObserver"))
-        assertTrue("首次打开/未生效时应周期重试恢复", js.contains("setInterval(restore"))
+        assertTrue("未生效时应按需重试恢复", js.contains("pending>0&&!retry"))
+        assertFalse("不应再永久轮询 DOM", js.contains("setInterval(restore"))
     }
 }

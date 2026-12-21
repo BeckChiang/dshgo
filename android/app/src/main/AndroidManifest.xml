@@ -105,6 +105,13 @@
             android:label="@string/tunnel_page_title"
             android:theme="@style/AppTheme" />
 
+        <!-- 统一的日志与诊断页：运行状态、事件日志、崩溃/退出记录、排查说明和导出都只在这里。 -->
+        <activity
+            android:name=".ui.LogDiagnosticsActivity"
+            android:exported="false"
+            android:label="日志与诊断"
+            android:theme="@style/AppTheme" />
+
         <!-- 保活服务要长期活着（常驻通知 + 隧道看门狗 + 小组件刷新）。
              不能用 dataSync：Android 15 起它按 App 计 24 小时内累计 6 小时的配额，
              超时后系统调 onTimeout()，服务不自己停就抛

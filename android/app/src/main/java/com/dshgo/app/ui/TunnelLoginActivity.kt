@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dsh.remote.Tunnel
 import com.dshgo.app.Prefs
-import com.dshgo.app.data.CrashCenter
 import com.dshgo.app.data.EventLog
 import com.dshgo.app.tunnel.TsTunnel
 import com.dshgo.app.ui.theme.GlacierBackground
@@ -115,7 +114,6 @@ class TunnelLoginActivity : ComponentActivity() {
                     onStop = { TsTunnel.stop(this); EventLog.event(this, "tunnel.stop", "user") },
                     onLogin = { openLogin() },
                     onLogout = { logout() },
-                    onDiagnostics = { shareDiagnostics() },
                 )
             }
         }
@@ -164,15 +162,6 @@ class TunnelLoginActivity : ComponentActivity() {
         EventLog.event(this, "tunnel.logout", "user")
     }
 
-    private fun shareDiagnostics() {
-        val text = CrashCenter.bundle(this)
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Fnh Go 诊断")
-            putExtra(Intent.EXTRA_TEXT, text)
-        }
-        runCatching { startActivity(Intent.createChooser(send, "分享诊断日志")) }
-    }
 }
 
 @Composable
@@ -181,7 +170,6 @@ private fun TunnelScreen(
     onStop: () -> Unit,
     onLogin: () -> Unit,
     onLogout: () -> Unit,
-    onDiagnostics: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val c = GlacierTheme.colors
@@ -252,29 +240,15 @@ private fun TunnelScreen(
                         color = c.text,
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(c.accentSoft)
-                        .border(1.dp, c.glassBorderHi, RoundedCornerShape(13.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        painter = painterResource(FnhIcons.Shield),
-                        contentDescription = null,
-                        tint = c.accentSolid,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
+                // 长解释、事件日志与崩溃记录统一收进诊断页；这里只留一个入口。
+                GlacierIconButton(
+                    painter = painterResource(FnhIcons.Info),
+                    contentDescription = "日志与诊断",
+                    onClick = { ctx.startActivity(Intent(ctx, LogDiagnosticsActivity::class.java)) },
+                    size = 40.dp,
+                    iconSize = 19.dp,
+                )
             }
-            Text(
-                "隧道只把本应用放进去，手机其它 App 不走它。",
-                fontSize = 12.sp,
-                lineHeight = 18.sp,
-                color = c.textDim,
-            )
-
             // 主状态卡：引擎与隧道分开呈现，两者会各自死掉
             Box(
                 modifier = Modifier
@@ -368,11 +342,6 @@ private fun TunnelScreen(
                             icon = if (otherVpn) FnhIcons.Warning else FnhIcons.Info,
                         )
                     }
-                    val tsError = TsTunnel.lastError(ctx)
-                    if (!up && tsError.isNotBlank()) {
-                        Spacer(Modifier.height(8.dp))
-                        TunnelNotice(text = tsError, tint = c.danger, icon = FnhIcons.Warning)
-                    }
                     if (loginUrl.isNotBlank()) {
                         Spacer(Modifier.height(12.dp))
                         Box(
@@ -459,37 +428,6 @@ private fun TunnelScreen(
                     tint = c.danger,
                     modifier = Modifier.weight(1f),
                     height = 48.dp,
-                )
-            }
-            GlacierSecondaryButton(
-                text = "分享诊断日志",
-                onClick = onDiagnostics,
-                icon = painterResource(FnhIcons.Share),
-                modifier = Modifier.fillMaxWidth(),
-                height = 46.dp,
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(c.fieldBg)
-                    .border(1.dp, c.fieldBorder.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    painter = painterResource(FnhIcons.Info),
-                    contentDescription = null,
-                    tint = c.textDim,
-                    modifier = Modifier.size(15.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    "登录状态存在应用私有目录，升级不会清；卸载才会清。",
-                    fontSize = 11.sp,
-                    lineHeight = 16.sp,
-                    color = c.textDim,
-                    modifier = Modifier.weight(1f),
                 )
             }
             Spacer(Modifier.height(4.dp))

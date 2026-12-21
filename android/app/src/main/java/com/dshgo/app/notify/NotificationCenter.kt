@@ -294,10 +294,16 @@ object NotificationCenter {
     }
 
     /** 原地更新常驻通知（同一个 id，不新增一条）。 */
+    @Volatile
+    private var lastForegroundKey: String? = null
+
     fun updateForeground(ctx: Context, host: String, summary: SessionWatcher.Summary) {
+        // 看门狗每 15s 都会调一次：内容没变就不重建 Notification / 不重新 notify。
+        val key = host + "\u001f" + summary
+        if (key == lastForegroundKey) return
         runCatching {
             NotificationManagerCompat.from(ctx).notify(FOREGROUND_ID, foreground(ctx, host, summary))
-        }
+        }.onSuccess { lastForegroundKey = key }
     }
 
     // ------------------------------------------------------------------

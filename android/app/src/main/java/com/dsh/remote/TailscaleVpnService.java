@@ -89,7 +89,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
             setUnderlyingNetworks(preferred==null?null:new android.net.Network[]{preferred});
         if((change&(NetworkChangePolicy.INITIAL|NetworkChangePolicy.PATH|NetworkChangePolicy.DNS))!=0)
             libtailscale.Libtailscale.onDNSConfigChanged(lp==null?"":lp.getInterfaceName());
-        if(change!=0)Diagnostics.event(this,15,change,0);
+        if(change!=0) EventLog.event(this, "net", "vpn network change bits=" + change);
     }
 
     @Override
@@ -98,6 +98,12 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
         serviceAlive = true;
         EventLog.event(this, "vpn.service", "create");
         Tunnel.get(this).ensureEngine();
+        // 引擎会把 WantRunning 持久化到磁盘。用户已经停用时，进程/服务被系统
+        // 重新拉起（null intent）不能继承旧的 WantRunning=true 自己建隧道。
+        if (!com.dshgo.app.tunnel.TsTunnel.INSTANCE.wantsTunnel(this)) {
+            EventLog.event(this, "vpn.service", "engine want reset (tunnel disabled)");
+            try { Tunnel.get(this).setWantRunning(false); } catch (Throwable ignored) {}
+        }
         EventLog.event(this, "vpn.service", "engine ready");
         watchUnderlyingNetwork();
     }
@@ -151,9 +157,21 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
             tunnelEstablished = false;
             foregroundOnly = false;
             refreshMainNotification();
-            commands.execute(() -> Tunnel.get(this).setWantRunning(false));
+            EventLog.event(this, "vpn.service", "stop command");
             close();
             stopSelf();
+            // 引擎的 WantRunning 在队列里复位；即使前面还排着一次启动，它也会
+            // 因为 stopped=true 提前退出，随后这条复位保证最终 WantRunning=false。
+            commands.execute(() -> {
+                try {
+                    Tunnel.get(this).setWantRunning(false);
+                } catch (Throwable t) {
+                    android.util.Log.w("DSHVPN-JAVA", "stop: setWantRunning(false) failed: " + t);
+                } finally {
+                    close();
+                    stopSelf();
+                }
+            });
             return START_NOT_STICKY;
         }
         if (ACTION_START_FOREGROUND_ONLY.equals(action)) {
@@ -166,11 +184,34 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
         }
         foregroundOnly = false;
         refreshMainNotificationLater();
+        // 终极闸门：不是用户明确启用（wants=true）就不允许启动/重建。
+        // 覆盖 null intent（START_STICKY 系统重启）以及停用瞬间还在路上的 START。
+        if (!com.dshgo.app.tunnel.TsTunnel.INSTANCE.wantsTunnel(this)) {
+            stopped = true;
+            EventLog.event(this, "vpn.service", "start ignored: tunnel disabled by user");
+            refreshMainNotificationLater();
+            try { close(); } catch (Throwable ignored) {}
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        // 系统只允许一条 VPN：别的 VPN 活跃时拒绝启动，绝不把槽位抢过来。
+        if (com.dshgo.app.tunnel.TsTunnel.INSTANCE.otherVpnActive(this)) {
+            stopped = true;
+            EventLog.event(this, "vpn.service", "start deferred: other VPN active");
+            refreshMainNotificationLater();
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         stopped = false;
         EventLog.event(this, "vpn.service", "start command, action=" + action);
         commands.execute(() -> {
             try {
                 if (stopped) return;
+                if (!com.dshgo.app.tunnel.TsTunnel.INSTANCE.wantsTunnel(this)) {
+                    EventLog.event(this, "engine", "start aborted: tunnel disabled by user");
+                    runCatchingStop();
+                    return;
+                }
                 // 状态机：上一次可能停在半连接（WantRunning=true 但隧道已断），
                 // 直接再置 true 会让引擎认为「已经想连了」，establish 永久不触发。
                 // 先强制置 false 让引擎回到 idle，再置 true。
@@ -179,6 +220,16 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
                 t.setWantRunning(false);
                 try { Thread.sleep(400); } catch (InterruptedException ignored) {}
                 if (stopped) return;
+                if (!com.dshgo.app.tunnel.TsTunnel.INSTANCE.wantsTunnel(this)) {
+                    EventLog.event(this, "engine", "start aborted after idle: tunnel disabled by user");
+                    runCatchingStop();
+                    return;
+                }
+                if (com.dshgo.app.tunnel.TsTunnel.INSTANCE.otherVpnActive(this)) {
+                    EventLog.event(this, "engine", "start deferred after idle: other VPN active");
+                    runCatchingStop();
+                    return;
+                }
                 t.setWantRunning(true);
                 EventLog.event(this, "engine", "wantRunning=true, requesting vpn");
                 if (!stopped) libtailscale.Libtailscale.requestVPN(this);
@@ -186,11 +237,11 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
                 // 引擎/授权失败只记事件并停服务，不要让异常冒到进程顶层变成闪退。
                 EventLog.event(this, "engine", "start failed: " + t.getClass().getSimpleName()
                     + " " + (t.getMessage() == null ? "" : t.getMessage()));
-                Diagnostics.event(this, 10, 0, 0);
                 runCatchingStop();
             }
         });
-        return START_STICKY;
+        // 不再让系统在进程被杀后用 null intent 复活服务：那样会绕过用户的停用。
+        return START_NOT_STICKY;
     }
 
     // -------------------------------------------- libtailscale.IPNService
@@ -217,7 +268,7 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
     public libtailscale.VPNServiceBuilder newBuilder() {
         Builder builder = null;
         try {
-            Diagnostics.event(this,8,1,0);
+            EventLog.event(this, "vpn", "newBuilder requested");
             builder = new Builder()
                 .setConfigureIntent(PendingIntent.getActivity(this, 0,
                     new Intent(this, MainActivity.class),
@@ -327,6 +378,9 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
         stopped = true;
         tunnelEstablished = false;
         foregroundOnly = false;
+        EventLog.event(this, "vpn.service", "revoked by system");
+        // 另一个 VPN 接管槽位：退让，撤销 wants，防止网络回调/看门狗回头再抢。
+        try { com.dshgo.app.tunnel.TsTunnel.INSTANCE.onRevoked(this); } catch (Throwable ignored) {}
         refreshMainNotificationLater();
         commands.execute(() -> Tunnel.get(this).setWantRunning(false));
         close();
@@ -372,6 +426,21 @@ public class TailscaleVpnService extends VpnService implements libtailscale.IPNS
             if (blockEstablish) {
                 android.util.Log.e("DSHVPN-JAVA", "establish blocked: no allowed application");
                 Prefs.get(ctx).edit().putString(TS_ERROR, "建立失败：没有可用的应用名单").apply();
+                refreshOwnerLater(ctx);
+                return null;
+            }
+            // 只允许「用户明确启用」时建隧道。引擎自己重试 establish（WantRunning
+            // 持久化为 true、切网重连）也必须过这一关，否则停用后、或别的 VPN
+            // 刚接管时，引擎仍会把系统唯一的 VPN 槽位抢走（beck.131）。
+            final com.dshgo.app.tunnel.TsTunnel tunnel = com.dshgo.app.tunnel.TsTunnel.INSTANCE;
+            if (!tunnel.wantsTunnel(ctx)) {
+                android.util.Log.i("DSHVPN-JAVA", "establish blocked: tunnel disabled by user");
+                refreshOwnerLater(ctx);
+                return null;
+            }
+            if (tunnel.otherVpnActive(ctx)) {
+                android.util.Log.i("DSHVPN-JAVA", "establish deferred: another VPN is active");
+                EventLog.event(ctx, "vpn", "establish deferred: other VPN active");
                 refreshOwnerLater(ctx);
                 return null;
             }

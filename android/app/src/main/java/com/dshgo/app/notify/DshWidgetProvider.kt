@@ -192,6 +192,12 @@ class DshWidgetProvider : AppWidgetProvider() {
          */
         fun update(ctx: Context, summary: SessionWatcher.Summary, force: Boolean = false) {
             runCatching {
+                // 桌面没有实例时直接返回：别在每次心跳里白读一遍 WidgetStateStore。
+                val manager = AppWidgetManager.getInstance(ctx) ?: return
+                val ids = manager.getAppWidgetIds(
+                    ComponentName(ctx, DshWidgetProvider::class.java),
+                )
+                if (ids.isEmpty()) return
                 pushAll(ctx, summary, WidgetStateStore.load(ctx), force)
             }
         }

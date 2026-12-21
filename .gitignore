@@ -15,6 +15,7 @@ keystore.properties
 
 # 依赖与产物
 node_modules/
+.local/
 *.apk
 *.aab
 *.ap_

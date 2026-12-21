@@ -153,27 +153,45 @@ var norm=function(s){return String(s==null?'':s).replace(/\s+/g,' ').trim();};
 var saved=[];
 var key='';
 var ready=false;
-var lastClick={};
-var timer=0;
-var periodic=0;
-function rowLabel(row){try{var b=row.querySelector('button[class*="panelRow"]');if(!b)return '';return norm((b.getAttribute('aria-label')||'').replace(/^(取消固定|固定|取消|Fixed|Pin)\s*/i,''));}catch(e){return '';}}
+ var lastClick={};
+ var timer=0;
+ var retry=0;
+ var hideStyle=null;
+ // 收起成图标栏（rail）时 DSH 不渲染取消固定按钮，restore() 无从点击。
+ // 所以只要拿到这份未固定名单，就先用 CSS 把对应面板隐藏掉：
+ // 任何宽度、首次展开、刷新之后都立即生效，不再等那一次点击。
+ function cssEsc(s){return String(s).replace(/\\/g,'\\\\').replace(/"/g,'\\"');}
+ function applyHide(){
+  try{
+   if(!hideStyle||!hideStyle.parentNode){hideStyle=document.createElement('style');hideStyle.id='dshgo-sidebar-hide';(document.head||document.documentElement).appendChild(hideStyle);}
+   hideStyle.textContent=saved.map(function(l){return '[class*="panelEntry"]:has(button[class*="panelRow"][aria-label="'+cssEsc(l)+'"]){display:none!important;}';}).join('\n');
+  }catch(e){}
+ }
+ function rowLabel(row){try{var b=row.querySelector('button[class*="panelRow"]');if(!b)return '';return norm((b.getAttribute('aria-label')||'').replace(/^(取消固定|固定|取消|Fixed|Pin)\s*/i,''));}catch(e){return '';}}
 function restore(){
- if(!ready)return;
+ if(!ready)return 0;
  try{
   var rows=document.querySelectorAll('[class*="panelEntry"]');
   var now=Date.now();
+  var pending=0;
   for(var i=0;i<rows.length;i++){
    var row=rows[i];var label=rowLabel(row);if(!label||saved.indexOf(label)<0)continue;
    var b=row.querySelector('button[class*="panelUnpin"]');
    if(!b)continue;
-   if(lastClick[label]&&now-lastClick[label]<1200)continue;
+   if(lastClick[label]&&now-lastClick[label]<1200){pending++;continue;}
    lastClick[label]=now;
    try{b.click();}catch(e){}
   }
- }catch(e){}
-}
-function schedule(){if(timer)return;timer=setTimeout(function(){timer=0;restore();},60);}
-function push(){try{B.save(key,saved.join('\n'));}catch(e){}}
+  return pending;
+ }catch(e){return 0;}
+ }
+ // 只在还有「点了但 React 还没退场」的按钮时才补一小轮重试，不再 700ms 永久轮询 DOM。
+ function schedule(){if(timer)return;timer=setTimeout(function(){
+  timer=0;
+  var pending=restore();
+  if(pending>0&&!retry){retry=setTimeout(function(){retry=0;schedule();},350);}
+ },60);}
+ function push(){try{B.save(key,saved.join('\n'));}catch(e){}applyHide();}
 document.addEventListener('click',function(ev){
  try{
   var t=ev.target&&ev.target.closest?ev.target:null;if(!t)return;
@@ -193,10 +211,17 @@ document.addEventListener('click',function(ev){
  }catch(e){}
 },true);
 function observe(){
- try{var mo=new MutationObserver(schedule);mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-label']});}catch(e){}
- // 抽屉首次打开、宽度切换（class 变化）或首次点击未生效时，观察器不一定再触发：
- // 用低频兜底重试；点击后 1.2s 内不重复点，面板真的消失后自然不再点。
- if(!periodic)periodic=setInterval(restore,700);
+ try{var mo=new MutationObserver(function(ms){
+  for(var i=0;i<ms.length;i++){
+   var m=ms[i];
+   if(m.type==='attributes'){var t=m.target;if(t&&t.closest&&t.closest('[class*="panelEntry"]')){schedule();return;}}
+   var ns=m.addedNodes||[];
+   for(var j=0;j<ns.length;j++){
+    var n=ns[j];if(!n||n.nodeType!==1)continue;
+    if((n.matches&&n.matches('[class*="panelEntry"],[class*="panelRow"],[class*="pinButton"],[class*="panelUnpin"]'))||(n.querySelector&&n.querySelector('[class*="panelEntry"],[class*="panelRow"],[class*="pinButton"],[class*="panelUnpin"]'))){schedule();return;}
+   }
+  }
+ });mo.observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['aria-label']});}catch(e){}
 }
 function boot(){
  try{
@@ -205,6 +230,7 @@ function boot(){
     var id=(j&&j.deviceId)||'';
     key=String(id||location.host||'default').replace(/[^A-Za-z0-9_-]/g,'_').slice(0,64)||'default';
     saved=String(B.get(key)||'').split('\n').map(norm).filter(Boolean);
+    applyHide();
     ready=true;
     restore();observe();
    }catch(e){}

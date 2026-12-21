@@ -30,6 +30,14 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 object WidgetRefresher {
 
+    /** 与电脑 /__dshgo__/info 对齐地址时复用同一个客户端（原来每次成功都新建一个）。 */
+    private val infoClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .connectTimeout(1_500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .readTimeout(1_500, java.util.concurrent.TimeUnit.MILLISECONDS)
+            .build()
+    }
+
     /** 同一时刻只允许一个在飞；两次主动刷新至少隔 3s（切工作区是强制刷新，不受限）。 */
     // 事件流每来一条就会催一次刷新，1 秒的节流等于「一直在飞」——
     // 底栏于是永远停在「刷新中」（用户 22:19 报的）。小组件不需要秒级新鲜度，
@@ -196,7 +204,7 @@ object WidgetRefresher {
         }
         if (runCatching { TsTunnel.tunUp() }.getOrDefault(false)) return connectedText()
         if (runCatching { TsTunnel.otherVpnActive(ctx) }.getOrDefault(false)) return "其它 VPN 占用，隧道待命"
-        if (!TsTunnel.wantsTunnel(ctx) && !TsTunnel.everConnected(ctx)) return "隧道未启用"
+        if (!TsTunnel.wantsTunnel(ctx)) return "隧道未启用"
         if (runCatching { TsTunnel.needsConsent(ctx) }.getOrNull() != null) return "隧道需重新授权"
         val started = runCatching { TsTunnel.recoverOnNetworkChange(ctx, "widget-refresh") }.getOrDefault(false)
         val deadline = System.currentTimeMillis() + 3_800L
@@ -269,11 +277,8 @@ object WidgetRefresher {
                 .header("accept", "application/json")
                 .apply { if (cookie.isNotBlank()) header("cookie", cookie) }
                 .build()
-            val body = okhttp3.OkHttpClient.Builder()
-                .connectTimeout(1_500, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .readTimeout(1_500, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .build()
-                .newCall(req).execute().use { res -> if (res.isSuccessful) res.body?.string() else null }
+            val body = infoClient.newCall(req).execute()
+                .use { res -> if (res.isSuccessful) res.body?.string() else null }
                 ?: return@withContext
             val json = runCatching { org.json.JSONObject(body) }.getOrNull() ?: return@withContext
             val id = json.optString("deviceId")
@@ -416,9 +421,9 @@ object WidgetRefresher {
                     // 极端情况下上次刚启动不足 15s 但 force 已跳过节流，这里不会走到。
                     writeManual(app, "刷新过于频繁 · $manualTunnel")
                 }
-                // 被节流也要重绘一次：statusText() 会随时间从「检查中」变「超时」，
-                // 不重绘就停在旧字上（用户 21:42 截图就是这个）。
-                DshWidgetProvider.update(app, SessionWatcher.summary.value)
+                // 只有真的在飞时才重绘（statusText 会从「检查中」变「超时」）；
+                // 平时被节流的那一拍内容没变，不再白读缓存、白推一次小组件。
+                if (flying) DshWidgetProvider.update(app, SessionWatcher.summary.value)
                 return
             }
             pendingForce = false

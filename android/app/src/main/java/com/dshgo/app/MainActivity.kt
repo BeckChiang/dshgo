@@ -111,7 +111,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.dshgo.app.ui.ConnectingScreen
-import com.dshgo.app.ui.CrashDialog
 import com.dshgo.app.ui.DshLoadingOverlay
 import com.dshgo.app.ui.LockScreen
 import com.dshgo.app.ui.PageErrorOverlay
@@ -402,7 +401,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
             scale = prefs.scale(),
             awake = prefs.keepAwake(),
             notifyEnabled = prefs.notifyEnabled(),
-            crashReport = CrashLog.read(this),
         )
         CookieManager.getInstance().setAcceptCookie(true)
 
@@ -519,10 +517,6 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
                     onClosePanel = { ui = ui.copy(panelOpen = false) },
                     onClearNotices = { SessionWatcher.clear() },
                     onOpenNotice = { sessionId -> openSessionFromNotice(sessionId) },
-                    onDismissCrash = {
-                        CrashLog.clear(this)
-                        ui = ui.copy(crashReport = null)
-                    },
                 )
                 }
             }
@@ -542,6 +536,7 @@ class MainActivity : androidx.fragment.app.FragmentActivity() {
         consumeOpenSession(intent)
         // 冷启动是唯一能读到「上次进程怎么死的」的时机（ApplicationExitInfo 只在这里可靠）。
         com.dshgo.app.data.CrashCenter.capture(this)
+        com.dshgo.app.data.CrashCenter.cleanupLegacy(this)
         com.dshgo.app.data.EventLog.event(this, "app", "onCreate v${BuildConfig.VERSION_NAME}")
         if (prefs.notifyEnabled()) startWatching()
 
@@ -2840,7 +2835,6 @@ data class ShellState(
     /** 通知有问题时的说明；null = 一切正常。设置面板会把它显示出来。 */
     val notifyProblem: String? = null,
     val panelOpen: Boolean = false,
-    val crashReport: String? = null,
     /** 检查更新的结果：远端最新版本号（null = 还不知道）。 */
     val updateLatest: String? = null,
     /** 远端是否比本机新。 */
@@ -2953,7 +2947,6 @@ private fun Shell(
     onClosePanel: () -> Unit,
     onClearNotices: () -> Unit,
     onOpenNotice: (String) -> Unit,
-    onDismissCrash: () -> Unit,
 ) {
     // ★ 返回键按「来的路」退：从设备列表进的添加页、从会话进的设备列表，
     //   都只退一级。以前一律走 onBack()，于是「添加设备」界面按返回直接退出 App。
@@ -2969,10 +2962,6 @@ private fun Shell(
         }
     }
 
-    val streamLiveState by SessionWatcher.live.collectAsStateWithLifecycle()
-    val streamErrorState by SessionWatcher.lastError.collectAsStateWithLifecycle()
-    val lastEventAtState by SessionWatcher.lastEventAt.collectAsStateWithLifecycle()
-    val streamModeState by SessionWatcher.mode.collectAsStateWithLifecycle()
     val notices by SessionWatcher.notices.collectAsStateWithLifecycle()
     val unseen by SessionWatcher.unseen.collectAsStateWithLifecycle()
     val live by SessionWatcher.live.collectAsStateWithLifecycle()
@@ -3154,10 +3143,6 @@ private fun Shell(
                 notifyProblem = state.notifyProblem,
                 onTestNotify = onTestNotify,
                 onNotifySettings = onNotifySettings,
-                streamLive = streamLiveState,
-                streamMode = streamModeState.name.lowercase(),
-                streamError = streamErrorState,
-                lastEventAt = lastEventAtState,
                 scale = state.scale,
                 onScale = onScale,
                 onLayout = onLayout,
@@ -3188,9 +3173,6 @@ private fun Shell(
             )
         }
 
-        state.crashReport?.let { report ->
-            CrashDialog(report = report, onDismiss = onDismissCrash)
-        }
     }
 }
 
